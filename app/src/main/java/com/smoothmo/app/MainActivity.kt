@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var trimLabel: TextView
     private lateinit var presets: Spinner
     private lateinit var fps: Spinner
+    private lateinit var direction: Spinner
     private lateinit var size: Spinner
     private lateinit var blur: CheckBox
     private val busyOff = ArrayList<Button>()
@@ -65,6 +66,27 @@ class MainActivity : Activity() {
 
         label("Preset")
         presets = spinner(allPresets().keys.toList())
+        label("Quick smooth speed")
+        val speeds = LinearLayout(this)
+        for (percent in listOf(75, 50, 25, 10)) speeds.addView(
+            Button(this).apply {
+                text = "$percent%"
+                setOnClickListener {
+                    val i = allPresets().keys.indexOf("Smooth $percent%")
+                    if (presets.selectedItemPosition != i) presets.setSelection(i) else {
+                        // already selected: undo any edits to it
+                        baseCurve = SpeedCurve.flat(percent / 100f)
+                        curve.curve = baseCurve
+                        moment.progress = 500
+                        direction.setSelection(0)
+                    }
+                }
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        root.addView(speeds)
+        label("Direction")
+        direction = spinner(Motion.values().map { it.label })
         label("Effect moment (move the ramp earlier or later)")
         moment = slider(500)
         curve = CurveView(this)
@@ -75,6 +97,7 @@ class MainActivity : Activity() {
                 baseCurve = allPresets().values.elementAt(pos)
                 moment.progress = 500
                 curve.curve = baseCurve
+                direction.setSelection(baseCurve.motion.ordinal)
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
@@ -112,13 +135,15 @@ class MainActivity : Activity() {
     private fun endSec() = duration * end.progress / 1000
     private fun showTrim() { trimLabel.text = "Trim: %.1fs to %.1fs".format(startSec(), endSec()) }
 
+    private fun selected() = curve.curve.with(Motion.values()[direction.selectedItemPosition])
+
     private fun savePreset() {
         val name = EditText(this).apply { hint = "Preset name" }
         AlertDialog.Builder(this).setTitle("Save preset").setView(name)
             .setPositiveButton("Save") { _, _ ->
                 val n = name.text.toString().trim()
                 if (n.isNotEmpty()) {
-                    prefs.edit().putString(n, curve.curve.encode()).apply()
+                    prefs.edit().putString(n, selected().encode()).apply()
                     presets.adapter = adapter(allPresets().keys.toList())
                     presets.setSelection(allPresets().keys.indexOf("★ $n"))
                 }
@@ -152,7 +177,7 @@ class MainActivity : Activity() {
         val uri = source ?: run { status.text = "Pick a video first"; return }
         if (endSec() - startSec() < 0.3) { status.text = "Select at least 0.3 seconds"; return }
         val options = Options(
-            curve.curve, startSec(), endSec(),
+            selected(), startSec(), endSec(),
             if (fps.selectedItemPosition == 0) 30 else 60, shortSide, blur.isChecked
         )
         val p = VideoProcessor(this).also { processor = it }

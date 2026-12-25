@@ -19,6 +19,8 @@ class CurveView(context: Context) : View(context) {
     var curve = SpeedCurve.PRESETS.values.first()
         set(v) { field = v; invalidate() }
 
+    private fun edited(keys: List<Key>) = SpeedCurve(keys, curve.motion)
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
     private val pad = 14 * d
@@ -29,7 +31,7 @@ class CurveView(context: Context) : View(context) {
     private val delete = Runnable {
         val i = drag
         if (i > 0 && i < curve.keys.size - 1) {
-            curve = SpeedCurve(curve.keys.filterIndexed { n, _ -> n != i })
+            curve = edited(curve.keys.filterIndexed { n, _ -> n != i })
             drag = -1
         }
     }
@@ -46,7 +48,7 @@ class CurveView(context: Context) : View(context) {
         canvas.drawColor(Color.rgb(24, 24, 32))
         paint.style = Paint.Style.FILL
         paint.textSize = 11 * d
-        for (v in floatArrayOf(0.25f, 0.5f, 1f, 2f, 4f)) {
+        for (v in floatArrayOf(0.1f, 0.25f, 0.5f, 1f, 2f, 4f)) {
             paint.color = if (v == 1f) Color.GRAY else Color.DKGRAY
             canvas.drawRect(pad, py(v), width - pad, py(v) + d, paint)
             canvas.drawText("${v}x", pad, py(v) - 2 * d, paint)
@@ -75,7 +77,7 @@ class CurveView(context: Context) : View(context) {
                 drag = curve.keys.indexOfFirst { hypot(px(it.x) - e.x, py(it.speed) - e.y) < 24 * d }
                 if (drag < 0) {
                     val k = Key(toX(e.x), toV(e.y))
-                    curve = SpeedCurve(curve.keys + k)
+                    curve = edited(curve.keys + k)
                     drag = curve.keys.indexOf(k)
                 } else postDelayed(delete, 600)
             }
@@ -91,7 +93,7 @@ class CurveView(context: Context) : View(context) {
                         else -> toX(e.x).coerceIn(keys[i - 1].x + 0.01f, maxOf(keys[i - 1].x + 0.01f, keys[i + 1].x - 0.01f))
                     }
                     keys[i] = Key(x, toV(e.y))
-                    curve = SpeedCurve(keys)
+                    curve = edited(keys)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {

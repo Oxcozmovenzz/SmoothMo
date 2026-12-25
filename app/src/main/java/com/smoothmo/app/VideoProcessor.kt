@@ -14,6 +14,7 @@ import org.opencv.core.Mat
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import java.io.File
+import java.io.RandomAccessFile
 
 class Options(
     val curve: SpeedCurve,
@@ -29,47 +30,72 @@ class VideoProcessor(private val context: Context) {
     @Volatile var cancelled = false
 
     fun process(uri: Uri, o: Options, out: File, progress: (Int) -> Unit) {
-        val reader = Reader(uri, o.startSec)
+        val cacheFile = File(context.cacheDir, "frames.yuv")
+        var cache: FrameCache? = null
         var writer: Writer? = null
         var interp: FlowInterpolator? = null
         try {
-            var a = reader.next() ?: error("No frames in the selected part")
-            var b = reader.next() ?: error("The selected part is too short")
-            val scale = minOf(1.0, o.shortSide.toDouble() / minOf(reader.width, reader.height))
-            val w = (reader.width * scale).toInt() / 2 * 2
-            val h = (reader.height * scale).toInt() / 2 * 2
-            a = resize(a, w, h)
-            b = resize(b, w, h)
+            // pass 1: decode the selected part to storage, so it can be played in any direction
+            val reader = Reader(uri, o.startSec)
+            var w = 0
+            var h = 0
+            val rotation: Int
+            try {
+                var previous: Frame? = null
+                var origin = 0.0
+                while (!cancelled) {
+                    var f = reader.next() ?: break
+                    if (previous == null) {
+                        val scale = minOf(1.0, o.shortSide.toDouble() / minOf(reader.width, reader.height))
+                        w = (reader.width * scale).toInt() / 2 * 2
+                        h = (reader.height * scale).toInt() / 2 * 2
+                        origin = f.time
+                        cache = FrameCache(cacheFile, w, h)
+                    }
+                    f = resize(f, w, h)
+                    f.time -= origin
+                    // phone clips often repeat a frame, which looks like a stutter in slow motion
+                    if (previous == null || !same(previous, f)) {
+                        check(context.cacheDir.usableSpace > 300_000_000L) { "Not enough free storage. Select a shorter part." }
+                        cache!!.add(f)
+                        previous?.release()
+                        previous = f
+                    } else f.release()
+                    val done = previous!!.time / (o.endSec - o.startSec)
+                    progress((done * 20).toInt().coerceIn(0, 20))
+                    if (done >= 1.0) break
+                }
+                previous?.release()
+                rotation = reader.rotation
+            } finally {
+                reader.release()
+            }
+            if (cancelled) return
+            val frames = cache ?: error("No frames in the selected part")
+            check(frames.size >= 2) { "The selected part has no movement or is too short" }
 
+            // pass 2: render the time map
             val flow = FlowInterpolator(w, h).also { interp = it }
-            val enc = Writer(out, w, h, o.fps, reader.rotation).also { writer = it }
-            val origin = a.time
-            val times = o.curve.timeMap(o.endSec - o.startSec, o.fps)
+            val enc = Writer(out, w, h, o.fps, rotation).also { writer = it }
+            val length = minOf(o.endSec - o.startSec, frames.time(frames.size - 1))
+            val times = o.curve.timeMap(length, o.fps)
             val frame = blank(w, h)
             val sample = blank(w, h)
-            flow.setPair(a, b)
+            var pair = -1
 
             for ((i, s) in times.withIndex()) {
                 if (cancelled) break
-                val target = origin + s
-                var moved = false
-                var ended = false
-                while (target > b.time) {
-                    val n = reader.next()
-                    if (n == null) { ended = true; break }
-                    a.release()
-                    a = b
-                    b = resize(n, w, h)
-                    moved = true
-                }
-                if (ended) break
-                if (moved) flow.setPair(a, b)
+                val n = frames.indexBefore(s)
+                val a = frames.get(n)
+                val b = frames.get(n + 1)
+                if (n != pair) { flow.setPair(a, b); pair = n }
                 val span = (b.time - a.time).coerceAtLeast(1e-6)
-                val t = ((target - a.time) / span).coerceIn(0.0, 1.0)
+                val t = ((s - a.time) / span).coerceIn(0.0, 1.0)
 
                 if (o.motionBlur) {
                     // average 3 samples across half a frame of shutter time
-                    val step = o.curve.speedAt((s / (o.endSec - o.startSec)).toFloat()) / o.fps / span / 4
+                    val next = times[minOf(i + 1, times.size - 1)]
+                    val step = kotlin.math.abs(next - s) / span / 4
                     flow.render(a, b, (t - step).coerceIn(0.0, 1.0), frame)
                     flow.render(a, b, t, sample)
                     mix(frame, sample, 0.5)
@@ -78,14 +104,69 @@ class VideoProcessor(private val context: Context) {
                 } else flow.render(a, b, t, frame)
 
                 enc.write(frame, i)
-                progress((i + 1) * 100 / times.size)
+                progress(20 + (i + 1) * 80 / times.size)
             }
             enc.finish()
-            a.release(); b.release(); frame.release(); sample.release()
+            frame.release(); sample.release()
         } finally {
             interp?.release()
             writer?.release()
-            reader.release()
+            cache?.close()
+            cacheFile.delete()
+        }
+    }
+
+    private fun same(a: Frame, b: Frame): Boolean {
+        val diff = Mat()
+        Core.absdiff(a.y, b.y, diff)
+        val mean = Core.mean(diff).`val`[0]
+        diff.release()
+        return mean < 0.3
+    }
+
+    /** Raw frames on disk, with the last few kept in memory. */
+    private inner class FrameCache(file: File, private val w: Int, private val h: Int) {
+        private val disk = RandomAccessFile(file, "rw").apply { setLength(0) }
+        private val times = ArrayList<Double>()
+        private val recent = LinkedHashMap<Int, Frame>(8, 0.75f, true)
+        private val luma = ByteArray(w * h)
+        private val chroma = ByteArray(w * h / 4)
+        private val bytes = w * h * 3L / 2
+        val size get() = times.size
+
+        fun time(i: Int) = times[i]
+
+        fun add(f: Frame) {
+            disk.seek(times.size * bytes)
+            f.y.get(0, 0, luma); disk.write(luma)
+            f.u.get(0, 0, chroma); disk.write(chroma)
+            f.v.get(0, 0, chroma); disk.write(chroma)
+            times.add(f.time)
+        }
+
+        /** Index of the frame at or before t, always leaving one frame after it. */
+        fun indexBefore(t: Double): Int {
+            val i = times.binarySearch(t)
+            return (if (i >= 0) i else -i - 2).coerceIn(0, times.size - 2)
+        }
+
+        fun get(i: Int): Frame = recent[i] ?: blank(w, h).also { f ->
+            disk.seek(i * bytes)
+            disk.readFully(luma); f.y.put(0, 0, luma)
+            disk.readFully(chroma); f.u.put(0, 0, chroma)
+            disk.readFully(chroma); f.v.put(0, 0, chroma)
+            f.time = times[i]
+            recent[i] = f
+            if (recent.size > 4) {
+                val oldest = recent.keys.first()
+                recent.remove(oldest)!!.release()
+            }
+        }
+
+        fun close() {
+            recent.values.forEach { it.release() }
+            recent.clear()
+            disk.close()
         }
     }
 

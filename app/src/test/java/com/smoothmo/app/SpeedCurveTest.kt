@@ -5,7 +5,7 @@ import org.junit.Test
 
 class SpeedCurveTest {
     @Test fun quarterSpeedGivesFourTimesTheFrames() {
-        val n = SpeedCurve.PRESETS["Smooth 4x"]!!.timeMap(1.0, 30).size
+        val n = SpeedCurve.PRESETS["Smooth 25%"]!!.timeMap(1.0, 30).size
         assertTrue(n in 120..121)
     }
 
@@ -13,12 +13,25 @@ class SpeedCurveTest {
         for (p in SpeedCurve.PRESETS.values) for (m in listOf(0f, 0.2f, 0.5f, 1f)) {
             val t = p.centeredAt(m).timeMap(3.0, 30)
             assertTrue(t.size > 1)
-            for (i in 1 until t.size) assertTrue(t[i] > t[i - 1])
+            assertTrue(t.all { it in 0.0..3.0 })
+            if (p.motion == Motion.FORWARD) for (i in 1 until t.size) assertTrue(t[i] > t[i - 1])
         }
     }
 
+    @Test fun reverseRunsBackwards() {
+        val t = SpeedCurve.flat(0.5f).with(Motion.REVERSE).timeMap(2.0, 30)
+        assertEquals(2.0, t.first(), 1e-9)
+        for (i in 1 until t.size) assertTrue(t[i] < t[i - 1])
+    }
+
+    @Test fun oldSavedPresetsStillLoad() {
+        assertEquals(Motion.FORWARD, SpeedCurve.decode("0.0,1.0;1.0,0.5").motion)
+    }
+
     @Test fun encodeRoundTrip() {
-        val c = SpeedCurve.PRESETS["Velocity Edit"]!!
-        assertEquals(c.keys, SpeedCurve.decode(c.encode()).keys)
+        val c = SpeedCurve.PRESETS["Microwave"]!!
+        val back = SpeedCurve.decode(c.encode())
+        assertEquals(c.keys, back.keys)
+        assertEquals(c.motion, back.motion)
     }
 }
