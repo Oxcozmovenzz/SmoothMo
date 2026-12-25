@@ -1,0 +1,181 @@
+package com.smoothmo.app
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.TextView
+import kotlin.math.abs
+
+object Theme {
+    val BG = Color.rgb(12, 12, 14)
+    val PANEL = Color.rgb(24, 24, 27)
+    val CARD = Color.rgb(39, 39, 43)
+    val DIM = Color.rgb(150, 150, 158)
+    val ACCENT = Color.rgb(56, 189, 248)
+
+    fun rounded(color: Int, radius: Float, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = radius
+        if (stroke > 0) setStroke(stroke, strokeColor)
+    }
+
+    fun text(c: Context, s: String, size: Float = 13f, color: Int = Color.WHITE) = TextView(c).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+    }
+
+    fun time(sec: Double): String {
+        val frames = Math.round(sec * 60)
+        return "%d:%02d:%02d:%02d".format(frames / 216000, frames / 3600 % 60, frames / 60 % 60, frames % 60)
+    }
+}
+
+/** Simple line icons, drawn so no image files are needed. */
+@SuppressLint("ViewConstructor")
+class IconView(context: Context, private val kind: String) : View(context) {
+    var tint = Color.WHITE
+        set(v) { field = v; invalidate() }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: Canvas) {
+        val s = minOf(width, height) * 0.8f
+        c.translate((width - s) / 2, (height - s) / 2)
+        c.scale(s / 24, s / 24)
+        paint.color = tint
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.8f
+        paint.strokeCap = Paint.Cap.ROUND
+        val p = Path()
+        when (kind) {
+            "close" -> { c.drawLine(5f, 5f, 19f, 19f, paint); c.drawLine(19f, 5f, 5f, 19f, paint) }
+            "play" -> { p.moveTo(7f, 4f); p.lineTo(20f, 12f); p.lineTo(7f, 20f); p.close(); c.drawPath(p, paint) }
+            "clip" -> {
+                c.drawCircle(6f, 6f, 3f, paint); c.drawCircle(6f, 18f, 3f, paint)
+                c.drawLine(8.5f, 8f, 20f, 18f, paint); c.drawLine(8.5f, 16f, 20f, 6f, paint)
+            }
+            "remap" -> { p.moveTo(3f, 20f); p.cubicTo(13f, 20f, 11f, 4f, 21f, 4f); c.drawPath(p, paint) }
+            "presets" -> for (x in listOf(3f, 14f)) for (y in listOf(3f, 14f)) c.drawRoundRect(x, y, x + 7, y + 7, 2f, 2f, paint)
+            "smooth" -> for (y in listOf(7f, 12f, 17f)) {
+                p.reset(); p.moveTo(3f, y); p.cubicTo(8f, y - 4, 10f, y + 4, 15f, y); p.quadTo(18f, y - 2, 21f, y); c.drawPath(p, paint)
+            }
+            "track" -> {
+                c.drawCircle(12f, 12f, 7f, paint); c.drawCircle(12f, 12f, 1.5f, paint)
+                c.drawLine(12f, 1f, 12f, 5f, paint); c.drawLine(12f, 19f, 12f, 23f, paint)
+                c.drawLine(1f, 12f, 5f, 12f, paint); c.drawLine(19f, 12f, 23f, 12f, paint)
+            }
+        }
+    }
+}
+
+/** A value you hold and drag up or down. */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+class DragField(context: Context, caption: String, hint: String, onDrag: (up: Float) -> Unit) :
+    android.widget.LinearLayout(context) {
+    private val d = resources.displayMetrics.density
+    val value = Theme.text(context, "", 17f, Theme.ACCENT)
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        background = Theme.rounded(Theme.CARD, 10 * d)
+        addView(Theme.text(context, caption, 10f, Theme.DIM))
+        addView(value)
+        addView(Theme.text(context, hint, 9f, Theme.DIM))
+        var last = 0f
+        setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    last = e.rawY
+                    background = Theme.rounded(Theme.CARD, 10 * d, d.toInt() * 2, Theme.ACCENT)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val up = (last - e.rawY) / d
+                    if (abs(up) >= 1) { last = e.rawY; onDrag(up) }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> background = Theme.rounded(Theme.CARD, 10 * d)
+            }
+            true
+        }
+    }
+}
+
+/** Filmstrip with a start and end handle. */
+@SuppressLint("ViewConstructor")
+class TrimView(context: Context, private val changed: (moved: Float) -> Unit) : View(context) {
+    var from = 0f
+    var to = 1f
+    var thumbs: List<Bitmap> = emptyList()
+        set(v) { field = v; invalidate() }
+    private val d = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val side = 18 * d
+    private var dragEnd = false
+    private fun px(f: Float) = side + f * (width - 2 * side)
+
+    override fun onDraw(c: Canvas) {
+        paint.style = Paint.Style.FILL
+        paint.color = Theme.CARD
+        c.drawRect(side, 0f, width - side, height.toFloat(), paint)
+        val w = (width - 2 * side) / maxOf(1, thumbs.size)
+        thumbs.forEachIndexed { i, b ->
+            // centre crop each thumbnail into its slot
+            val cropW = minOf(b.width, (b.height * w / height).toInt())
+            val x = (b.width - cropW) / 2
+            c.drawBitmap(b, Rect(x, 0, x + cropW, b.height), RectF(side + i * w, 0f, side + (i + 1) * w, height.toFloat()), paint)
+        }
+        paint.color = Color.argb(170, 0, 0, 0)
+        c.drawRect(side, 0f, px(from), height.toFloat(), paint)
+        c.drawRect(px(to), 0f, width - side, height.toFloat(), paint)
+        paint.color = Color.WHITE
+        c.drawRect(px(from), 0f, px(to), 3 * d, paint)
+        c.drawRect(px(from), height - 3 * d, px(to), height.toFloat(), paint)
+        c.drawRoundRect(px(from) - 14 * d, 0f, px(from), height.toFloat(), 5 * d, 5 * d, paint)
+        c.drawRoundRect(px(to), 0f, px(to) + 14 * d, height.toFloat(), 5 * d, 5 * d, paint)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val f = ((e.x - side) / (width - 2 * side)).coerceIn(0f, 1f)
+        if (e.action == MotionEvent.ACTION_DOWN) dragEnd = abs(f - to) < abs(f - from)
+        if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
+            if (dragEnd) to = f.coerceAtLeast(minOf(1f, from + 0.01f)) else from = f.coerceAtMost(maxOf(0f, to - 0.01f))
+            invalidate()
+            changed(if (dragEnd) to else from)
+        }
+        return true
+    }
+}
+
+/** Preset card: its value graph and its name. */
+@SuppressLint("ViewConstructor")
+class CurveThumb(context: Context, private val remap: Remap) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: Canvas) {
+        val pad = 8 * resources.displayMetrics.density
+        val p = Path()
+        for (i in 0..80) {
+            val t = i / 80f
+            val x = pad + t * (width - 2 * pad)
+            val y = height - pad - remap.valueAt(t) * (height - 2 * pad)
+            if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+        }
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = pad / 4
+        paint.color = Theme.ACCENT
+        c.drawPath(p, paint)
+    }
+}

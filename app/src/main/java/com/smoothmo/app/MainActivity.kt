@@ -1,16 +1,21 @@
 package com.smoothmo.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.*
 import org.opencv.android.OpenCVLoader
@@ -18,7 +23,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
-import kotlin.math.roundToInt
+import kotlin.math.pow
 
 class MainActivity : Activity() {
     private var source: Uri? = null
@@ -28,158 +33,286 @@ class MainActivity : Activity() {
 
     private lateinit var video: VideoView
     private lateinit var still: ImageView
+    private lateinit var empty: TextView
     private lateinit var editor: RemapView
-    private lateinit var status: TextView
-    private lateinit var bar: ProgressBar
-    private lateinit var start: SeekBar
-    private lateinit var end: SeekBar
-    private lateinit var value: SeekBar
-    private lateinit var lengthBar: SeekBar
+    private lateinit var trim: TrimView
     private lateinit var trimLabel: TextView
-    private lateinit var valueLabel: TextView
+    private lateinit var timeLabel: TextView
     private lateinit var lengthLabel: TextView
-    private lateinit var presets: Spinner
-    private lateinit var fps: Spinner
-    private lateinit var size: Spinner
-    private lateinit var interpolation: Spinner
-    private lateinit var inputRate: Spinner
-    private lateinit var sensitivity: SeekBar
-    private lateinit var blur: CheckBox
-    private lateinit var cancel: Button
-    private val busyOff = ArrayList<Button>()
+    private lateinit var frameField: DragField
+    private lateinit var speedField: DragField
+    private lateinit var quality: TextView
+    private lateinit var overlay: LinearLayout
+    private lateinit var percent: TextView
+    private lateinit var presetRow: LinearLayout
+    private val panels = ArrayList<View>()
+    private val tabs = ArrayList<Pair<IconView, TextView>>()
+
+    private var shortSide = 720
+    private var outFps = 60
+    private var blendMode = 0
+    private var inputFps = 0.0
+    private var sensitivity = 75
+    private var motionBlur = false
+    private var presetName = "Microwave"
+    private var previewOf = ""   // settings the current preview was rendered with
 
     // frame preview, decoded off the UI thread
     private val frames = Executors.newSingleThreadExecutor()
     private val latest = AtomicInteger()
     private var retriever: MediaMetadataRetriever? = null
 
+    private val d by lazy { resources.displayMetrics.density }
+    private fun px(n: Int) = (n * d).toInt()
+
     private val prefs by lazy { getSharedPreferences("remaps", MODE_PRIVATE) }
     private fun allPresets() = LinkedHashMap(Remap.PRESETS).apply {
         prefs.all.forEach { (k, v) -> put("★ $k", Remap.decode(v as String)) }
     }
 
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    private fun LinearLayout.put(v: View, w: Int = MATCH_PARENT, h: Int = WRAP_CONTENT, weight: Float = 0f, margin: Int = 0) =
+        addView(v, LinearLayout.LayoutParams(w, h, weight).apply { setMargins(margin, margin, margin, margin) })
+
+    private fun pill(text: String, color: Int = Theme.CARD, onClick: (TextView) -> Unit) = Theme.text(this, text).apply {
+        background = Theme.rounded(color, 10 * d)
+        setPadding(px(14), px(9), px(14), px(9))
+        setOnClickListener { onClick(this) }
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val dp = resources.displayMetrics.density
-        fun px(n: Int) = (n * dp).toInt()
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(12), px(12), px(12), px(12)) }
-        fun label(t: String, into: LinearLayout = root) = TextView(this).also { it.text = t; into.addView(it) }
-        fun button(t: String, into: LinearLayout = root, f: () -> Unit) = Button(this).also { b ->
-            b.text = t
-            b.setOnClickListener { f() }
-            if (into === root) into.addView(b)
-            else into.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        fun slider(max: Int, at: Int, into: LinearLayout = root) = SeekBar(this).also { it.max = max; it.progress = at; into.addView(it) }
-        fun spinner(items: List<String>, into: LinearLayout = root) = Spinner(this).also { it.adapter = adapter(items); into.addView(it) }
-        fun row() = LinearLayout(this).also { root.addView(it) }
+        window.statusBarColor = Theme.BG
+        window.navigationBarColor = Theme.BG
+        val root = column().apply { setBackgroundColor(Theme.BG) }
 
-        busyOff += button("Pick video") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
+        // top bar
+        val top = row().apply { setPadding(px(12), px(8), px(12), px(8)) }
+        top.put(IconView(this, "close").apply { setOnClickListener { pickVideo() } }, px(34), px(34))
+        top.put(View(this), 0, 1, 1f)
+        quality = pill("") { qualityMenu(it) }
+        showQuality()
+        top.put(quality, WRAP_CONTENT)
+        val export = pill("Export") { render(shortSide, true) }.apply {
+            setTextColor(Color.BLACK)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(196, 214, 255), Color.rgb(170, 250, 244))).apply { cornerRadius = 10 * d }
         }
-        val screen = FrameLayout(this)
-        still = ImageView(this)
+        top.addView(export, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = px(10) })
+        root.put(top)
+
+        // preview
+        val screen = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         video = VideoView(this)
+        still = ImageView(this)
+        empty = Theme.text(this, "Tap to add a video", 15f, Theme.DIM).apply { setOnClickListener { pickVideo() } }
+        overlay = column().apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(210, 0, 0, 0))
+            isClickable = true
+            visibility = View.GONE
+        }
+        percent = Theme.text(this, "0%", 28f)
+        overlay.put(percent)
+        overlay.put(Theme.text(this, "Keep the app open", 12f, Theme.DIM))
+        overlay.put(pill("Cancel") { processor?.cancelled = true; tracker?.cancelled = true }, WRAP_CONTENT, margin = px(14))
         screen.addView(video, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
-        screen.addView(still, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.addView(screen, LinearLayout.LayoutParams(MATCH_PARENT, px(260)))
+        for (v in listOf(still, empty, overlay)) screen.addView(v, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.put(screen, h = 0, weight = 1f)
         video.setOnPreparedListener { it.isLooping = true; video.start() }
 
-        trimLabel = label("Clip to use")
-        start = slider(1000, 0)
-        end = slider(1000, 1000)
-        onChange(start) { showTrim(); showFrame(startSec()) }
-        onChange(end) { showTrim(); showFrame(endSec()) }
+        // play row
+        val controls = row().apply { setPadding(px(14), px(4), px(14), px(4)) }
+        timeLabel = Theme.text(this, "", 11f, Theme.DIM).apply { gravity = Gravity.START }
+        lengthLabel = Theme.text(this, "", 11f, Theme.DIM).apply { gravity = Gravity.END }
+        controls.put(timeLabel, 0, weight = 1f)
+        controls.put(IconView(this, "play").apply { setOnClickListener { preview() } }, px(36), px(36))
+        controls.put(lengthLabel, 0, weight = 1f)
+        root.put(controls)
 
-        presets = spinner(allPresets().keys.toList())
-        label("Time Remap").apply { textSize = 18f }
-        editor = RemapView(this) { refresh() }
-        root.addView(editor, LinearLayout.LayoutParams(MATCH_PARENT, px(380)))
-        val keys = row()
-        button("+ Keyframe", keys) { editor.addKey() }
-        button("Delete", keys) { editor.deleteKey() }
-        button("Save preset", keys) { savePreset() }
-        valueLabel = label("")
-        value = slider(1000, 1000)
-        onChange(value) { editor.setValue(value.progress / 1000f) }
-        lengthLabel = label("")
-        lengthBar = slider(600, 40)
-        onChange(lengthBar) { refresh() }
+        // panels, one per tab
+        val holder = FrameLayout(this).apply { setBackgroundColor(Theme.PANEL) }
+        panels.addAll(listOf(clipPanel(), remapPanel(), presetPanel(), smoothPanel(), trackingPanel()))
+        panels.forEach { holder.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
+        root.put(holder, h = px(336))
 
-        presets.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) = loadPreset()
-            override fun onNothingSelected(p: AdapterView<*>?) {}
+        // bottom toolbar
+        val bar = row()
+        listOf("clip" to "Clip", "remap" to "Time Remap", "presets" to "Presets", "smooth" to "Smooth", "track" to "Tracking")
+            .forEachIndexed { i, (icon, name) ->
+                val tab = column().apply { gravity = Gravity.CENTER; setOnClickListener { showTab(i) } }
+                val image = IconView(this, icon)
+                val label = Theme.text(this, name, 10f)
+                tab.put(image, px(26), px(26))
+                tab.put(label)
+                tabs.add(image to label)
+                bar.put(tab, 0, px(60), 1f)
+            }
+        root.put(bar)
+        setContentView(root)
+        showTab(1)
+        applyPreset("Microwave")
+        if (!OpenCVLoader.initLocal()) toast("OpenCV failed to load on this phone")
+    }
+
+    private fun clipPanel(): View {
+        val p = column().apply { setPadding(px(8), px(24), px(8), px(8)) }
+        trimLabel = Theme.text(this, "Add a video first", 13f)
+        p.put(trimLabel)
+        trim = TrimView(this) { moved ->
+            editor.clipSeconds = clip()
+            editor.invalidate()
+            update(false)
+            showFrame(duration * moved)
         }
-
-        label("Time interpolation")
-        interpolation = spinner(listOf("Optical flow (smooth)", "Optical flow (sharp)", "Frame blend"))
-        val advanced = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        button("Advanced") { advanced.visibility = if (advanced.visibility == View.GONE) View.VISIBLE else View.GONE }
-        root.addView(advanced)
-        label("Input frame rate of your clip", advanced)
-        inputRate = spinner(listOf("Auto", "23.976", "24", "25", "30", "60"), advanced)
-        val senseLabel = label("Motion sensitivity 75", advanced)
-        sensitivity = slider(100, 75, advanced)
-        onChange(sensitivity) { senseLabel.text = "Motion sensitivity ${sensitivity.progress}" }
-        blur = CheckBox(this).apply { text = "Motion blur (slower)" }
-        advanced.addView(blur)
-        label("Export")
-        fps = spinner(listOf("30 fps", "60 fps"))
-        fps.setSelection(1)
-        size = spinner(listOf("720p", "1080p"))
-
-        busyOff += button("Preview (360p)") { run(360, false) }
-        busyOff += button("Export to gallery") { run(if (size.selectedItemPosition == 0) 720 else 1080, true) }
-        busyOff += button("Camera tracking") { openTracking() }
-        cancel = button("Cancel") { processor?.cancelled = true; tracker?.cancelled = true }
-        cancel.isEnabled = false
-        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).also { root.addView(it) }
-        status = label("Pick a video to begin. Output has no sound.")
-
-        setContentView(ScrollView(this).apply { addView(root) })
-        if (!OpenCVLoader.initLocal()) status.text = "OpenCV failed to load on this phone"
+        p.put(trim, h = px(64), margin = px(8))
+        p.put(Theme.text(this, "Drag the white handles. Microwave works best on one movement.", 11f, Theme.DIM))
+        return p
     }
 
-    private fun adapter(items: List<String>) =
-        ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+    private fun remapPanel(): View {
+        val p = column()
+        val fields = row().apply { setPadding(px(6), px(6), px(6), px(2)) }
+        frameField = DragField(this, "KEYFRAME", "drag ▲ later ▼ earlier") { up ->
+            val v = editor.remap.keys[editor.selected].v
+            // one source frame (at 60 fps) for every 4 dp
+            editor.setValue((v + (up / 4 / 60 / clip()).toFloat()).coerceIn(0f, 1f))
+        }
+        speedField = DragField(this, "SPEED", "drag ▲ slower ▼ faster") { up ->
+            val now = editor.remap.speed(editor.remap.segment(editor.playhead))
+            if (now > 0.001f) editor.setSpeed(now * 2f.pow(-up / 120))
+        }
+        fields.put(frameField, 0, px(64), 1.3f, px(3))
+        fields.put(speedField, 0, px(64), 1.3f, px(3))
+        val buttons = column()
+        buttons.put(pill("+ Key") { editor.addKey() }.apply { setPadding(0, px(5), 0, px(5)) }, margin = px(2))
+        buttons.put(pill("Delete") { editor.deleteKey() }.apply { setPadding(0, px(5), 0, px(5)) }, margin = px(2))
+        fields.put(buttons, 0, weight = 0.8f)
+        p.put(fields)
+        editor = RemapView(this) { update(true) }
+        p.put(editor, h = 0, weight = 1f)
+        return p
+    }
 
-    private fun onChange(s: SeekBar, f: () -> Unit) = s.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(sb: SeekBar?, p: Int, user: Boolean) { if (user) f() }
-        override fun onStartTrackingTouch(sb: SeekBar?) {}
-        override fun onStopTrackingTouch(sb: SeekBar?) {}
-    })
+    private fun presetPanel(): View {
+        val p = column().apply { gravity = Gravity.CENTER_VERTICAL }
+        presetRow = row()
+        p.put(HorizontalScrollView(this).apply { addView(presetRow); isHorizontalScrollBarEnabled = false })
+        p.put(Theme.text(this, "Tap to apply. Hold a ★ preset to delete it.", 11f, Theme.DIM), margin = px(12))
+        p.put(pill("Save current curve as preset") { savePreset() }, WRAP_CONTENT)
+        p.gravity = Gravity.CENTER
+        return p
+    }
 
-    private fun startSec() = duration * start.progress / 1000
-    private fun endSec() = duration * end.progress / 1000
-    private fun clip() = (endSec() - startSec()).coerceAtLeast(0.1)
-    private fun outSeconds() = 0.1 * (lengthBar.progress + 2)
+    private fun fillPresets() {
+        presetRow.removeAllViews()
+        allPresets().forEach { (name, r) ->
+            val card = column().apply {
+                gravity = Gravity.CENTER
+                background = Theme.rounded(Theme.CARD, 12 * d, if (name == presetName) px(2) else 0, Theme.ACCENT)
+                setOnClickListener { applyPreset(name); showTab(1) }
+                setOnLongClickListener {
+                    if (!name.startsWith("★ ")) return@setOnLongClickListener false
+                    prefs.edit().remove(name.removePrefix("★ ")).apply()
+                    fillPresets()
+                    true
+                }
+            }
+            card.put(CurveThumb(this, r), px(84), px(70))
+            card.put(Theme.text(this, name, 11f).apply { maxLines = 1 }, px(84))
+            card.setPadding(px(4), px(4), px(4), px(8))
+            presetRow.put(card, WRAP_CONTENT, margin = px(5))
+        }
+    }
 
-    private fun showTrim() {
-        trimLabel.text = "Clip to use: %.2fs to %.2fs".format(startSec(), endSec())
+    /** A row of options where one is selected. */
+    private fun choices(p: LinearLayout, title: String, names: List<String>, selected: Int, pick: (Int) -> Unit) {
+        p.put(Theme.text(this, title, 11f, Theme.DIM).apply { gravity = Gravity.START }, margin = px(4))
+        val line = row()
+        val views = ArrayList<TextView>()
+        fun mark(n: Int) = views.forEachIndexed { i, v ->
+            v.background = Theme.rounded(Theme.CARD, 10 * d, if (i == n) px(2) else 0, Theme.ACCENT)
+        }
+        names.forEachIndexed { i, name ->
+            val v = pill(name) { mark(i); pick(i) }.apply { textSize = 11f; setPadding(0, px(9), 0, px(9)) }
+            views.add(v)
+            line.put(v, 0, weight = 1f, margin = px(2))
+        }
+        mark(selected)
+        p.put(line)
+    }
+
+    private fun smoothPanel(): View {
+        val p = column().apply { setPadding(px(10), px(8), px(10), px(8)) }
+        choices(p, "Time interpolation", listOf("Flow smooth", "Flow sharp", "Frame blend"), 0) { blendMode = it }
+        choices(p, "Input frame rate of your clip", listOf("Auto", "23.976", "24", "25", "30", "60"), 0) {
+            inputFps = doubleArrayOf(0.0, 24000.0 / 1001, 24.0, 25.0, 30.0, 60.0)[it]
+        }
+        val label = Theme.text(this, "Warp tolerance 75", 11f, Theme.DIM).apply { gravity = Gravity.START }
+        p.put(label, margin = px(4))
+        p.put(SeekBar(this).apply {
+            max = 100
+            progress = 75
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {
+                    sensitivity = v
+                    label.text = "Warp tolerance $v"
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+        choices(p, "Motion blur", listOf("Off", "On"), 0) { motionBlur = it == 1 }
+        return ScrollView(this).apply { addView(p) }
+    }
+
+    private fun trackingPanel(): View {
+        val p = column().apply { setPadding(px(12), px(12), px(12), px(12)); gravity = Gravity.CENTER }
+        val items = listOf(
+            "Stick text\nTap a spot and the text stays on it" to CameraTracker.TEXT,
+            "Stabilize\nSmooths out camera shake" to CameraTracker.STABILIZE,
+            "Lock on point\nKeeps a spot in the same place" to CameraTracker.LOCK,
+        )
+        for ((name, mode) in items) p.put(pill(name) { openTracking(mode) }, margin = px(5))
+        p.put(Theme.text(this, "2D tracking on the trimmed clip, saved to your gallery.", 11f, Theme.DIM))
+        return p
+    }
+
+    private fun showTab(n: Int) {
+        panels.forEachIndexed { i, v -> v.visibility = if (i == n) View.VISIBLE else View.GONE }
+        tabs.forEachIndexed { i, (icon, label) ->
+            val c = if (i == n) Theme.ACCENT else Color.WHITE
+            icon.tint = c
+            label.setTextColor(c)
+        }
+        if (n == 2) fillPresets()
+    }
+
+    private fun applyPreset(name: String) {
+        presetName = name
         editor.clipSeconds = clip()
-        loadLength(editor.remap)
-        editor.invalidate()
+        editor.remap = allPresets().getValue(name)
+        update(true)
     }
 
-    private fun loadLength(r: Remap) {
-        lengthBar.progress = (r.length * clip() * 10 - 2).roundToInt().coerceIn(0, lengthBar.max)
-        refresh(false)
-    }
+    private fun clip() = (duration * (trim.to - trim.from)).coerceAtLeast(0.1)
+    private fun startSec() = duration * trim.from
+    private fun endSec() = duration * trim.to
+    private fun outSeconds() = editor.remap.length * clip()
 
-    private fun loadPreset() {
-        val r = allPresets().values.elementAt(presets.selectedItemPosition)
-        editor.clipSeconds = clip()
-        editor.remap = r
-        loadLength(r)
-    }
-
-    /** Updates the labels, and the picture to the frame under the playhead. */
-    private fun refresh(picture: Boolean = true) {
-        val key = editor.remap.keys[editor.selected]
-        value.progress = (key.v * 1000).roundToInt()
-        valueLabel.text = "Selected keyframe shows source %.2fs".format(key.v * clip())
-        lengthLabel.text = "Output length: %.1fs".format(outSeconds())
-        if (picture) showFrame(startSec() + editor.remap.valueAt(editor.playhead) * clip())
+    /** Refreshes every label, and optionally shows the source frame under the playhead. */
+    private fun update(picture: Boolean) {
+        val r = editor.remap
+        frameField.value.text = Theme.time(r.keys[editor.selected].v * clip())
+        val speed = r.speed(r.segment(editor.playhead))
+        speedField.value.text = if (speed > 0.001f) "%.2fx".format(speed) else "Freeze"
+        timeLabel.text = "${Theme.time(editor.playhead * outSeconds())}"
+        lengthLabel.text = "Output %.1fs".format(outSeconds())
+        trimLabel.text = if (source == null) "Add a video first"
+        else "%.2fs to %.2fs  (%.2fs)".format(startSec(), endSec(), clip())
+        if (picture) showFrame(startSec() + r.valueAt(editor.playhead) * clip())
     }
 
     private fun showFrame(sec: Double) {
@@ -196,25 +329,32 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun play(uri: Uri) {
+    private fun play(file: File) {
         latest.incrementAndGet()
         still.visibility = View.GONE
-        video.setVideoURI(uri)
+        video.setVideoURI(Uri.fromFile(file))
     }
 
-    private fun savePreset() {
-        val name = EditText(this).apply { hint = "Preset name" }
-        AlertDialog.Builder(this).setTitle("Save preset").setView(name)
-            .setPositiveButton("Save") { _, _ ->
-                val n = name.text.toString().trim()
-                if (n.isNotEmpty()) {
-                    val r = editor.remap.copy(length = (outSeconds() / clip()).toFloat())
-                    prefs.edit().putString(n, r.encode()).apply()
-                    presets.adapter = adapter(allPresets().keys.toList())
-                    presets.setSelection(allPresets().keys.indexOf("★ $n"))
-                }
-            }.setNegativeButton("Cancel", null).show()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private fun showQuality() { quality.text = "${shortSide}p · $outFps ▾" }
+
+    private fun qualityMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        val options = listOf(720 to 30, 720 to 60, 1080 to 30, 1080 to 60)
+        options.forEachIndexed { i, (s, f) -> menu.menu.add(0, i, i, "${s}p · $f fps") }
+        menu.setOnMenuItemClickListener {
+            shortSide = options[it.itemId].first
+            outFps = options[it.itemId].second
+            showQuality()
+            true
+        }
+        menu.show()
     }
+
+    private fun pickVideo() = startActivityForResult(
+        Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 1
+    )
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
@@ -226,85 +366,119 @@ class MainActivity : Activity() {
             duration = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0) / 1000.0
         } catch (e: Exception) {
             r.release()
-            status.text = "Could not open that video"
+            toast("Could not open that video")
             return
         }
-        frames.execute { retriever?.release(); retriever = r }
         source = uri
-        start.progress = 0
+        previewOf = ""
+        empty.visibility = View.GONE
+        trim.from = 0f
         // microwave works on one movement, so start with a short part
-        end.progress = if (duration > 1) (1000 / duration).toInt() else 1000
-        showTrim()
-        showFrame(startSec())
-        status.text = "Ready. Trim to one movement, then tap Preview."
+        trim.to = if (duration > 1) (1 / duration).toFloat() else 1f
+        trim.thumbs = emptyList()
+        val length = duration
+        frames.execute {
+            retriever?.release()
+            retriever = r
+            val thumbs = (0 until 8).mapNotNull {
+                runCatching {
+                    r.getScaledFrameAtTime((length * (it + 0.5) / 8 * 1e6).toLong(),
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)
+                }.getOrNull()
+            }
+            runOnUiThread { trim.thumbs = thumbs }
+        }
+        applyPreset(presetName)
+        showTab(0)
     }
 
-    private fun run(shortSide: Int, save: Boolean) {
-        val uri = source ?: run { status.text = "Pick a video first"; return }
-        if (endSec() - startSec() < 0.1) { status.text = "Select a longer part"; return }
-        val options = Options(
-            editor.remap, outSeconds(), startSec(), endSec(),
-            if (fps.selectedItemPosition == 0) 30 else 60, shortSide, blur.isChecked,
-            doubleArrayOf(0.0, 24000.0 / 1001, 24.0, 25.0, 30.0, 60.0)[inputRate.selectedItemPosition],
-            sensitivity.progress, interpolation.selectedItemPosition
-        )
+    private fun options(short: Int) = Options(
+        editor.remap, outSeconds(), startSec(), endSec(), outFps, short,
+        motionBlur, inputFps, sensitivity, blendMode
+    )
+
+    private fun signature() = listOf(
+        source, editor.remap.encode(), startSec(), endSec(), outFps, motionBlur, inputFps, sensitivity, blendMode
+    ).joinToString()
+
+    private fun preview() {
+        val file = File(cacheDir, "preview.mp4")
+        if (source != null && previewOf == signature() && file.exists()) play(file) else render(360, false)
+    }
+
+    private fun render(short: Int, save: Boolean) {
+        val uri = source ?: return pickVideo()
+        if (clip() < 0.1 || outSeconds() > 120) return toast("Keep the output under 2 minutes")
+        val options = options(short)
+        val made = signature()
         val p = VideoProcessor(this).also { processor = it }
-        busy(true)
+        val out = File(cacheDir, if (save) "export.mp4" else "preview.mp4")
+        job(out, { report -> p.process(uri, options, out, report) }, { p.cancelled }, save) {
+            if (!save) previewOf = made
+        }
+    }
+
+    /** Runs a long task with the progress overlay, then plays the result. */
+    private fun job(out: File, work: ((Int) -> Unit) -> Unit, cancelled: () -> Boolean, save: Boolean, done: () -> Unit) {
+        latest.incrementAndGet()
         video.stopPlayback()
-        status.text = "Rendering… keep the app open"
+        percent.text = "0%"
+        overlay.visibility = View.VISIBLE
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         thread {
-            val out = File(cacheDir, if (save) "export.mp4" else "preview.mp4")
-            val message = try {
+            var error: String? = null
+            try {
                 var last = -1
-                p.process(uri, options, out) { v -> if (v != last) { last = v; runOnUiThread { bar.progress = v } } }
-                when {
-                    p.cancelled -> "Cancelled"
-                    save -> { saveToGallery(out); "Saved to Movies/SmoothMo" }
-                    else -> "Preview ready"
-                }
+                work { v -> if (v != last) { last = v; runOnUiThread { percent.text = "$v%" } } }
+                if (!cancelled() && save) saveToGallery(out)
             } catch (e: Throwable) {
-                "Failed: ${e.message ?: e.javaClass.simpleName}"
+                error = e.message ?: e.javaClass.simpleName
             }
             runOnUiThread {
-                busy(false)
-                status.text = message
-                play(if (message.startsWith("Saved") || message == "Preview ready") Uri.fromFile(out) else uri)
+                overlay.visibility = View.GONE
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                when {
+                    error != null -> { toast("Failed: $error"); update(true) }
+                    cancelled() -> update(true)
+                    else -> {
+                        done()
+                        play(out)
+                        if (save) toast("Saved to Movies/SmoothMo")
+                    }
+                }
             }
         }
     }
 
-    private fun openTracking() {
-        val uri = source ?: run { status.text = "Pick a video first"; return }
-        if (endSec() - startSec() < 0.3) { status.text = "Select at least 0.3 seconds"; return }
-        val modes = arrayOf("Stick text to the scene", "Stabilize shaky camera", "Lock camera onto a point")
-        AlertDialog.Builder(this).setTitle("Camera tracking").setItems(modes) { _, mode ->
-            if (mode == CameraTracker.STABILIZE) track(uri, mode, 0.5f, 0.5f, "")
-            else pickPoint(uri) { x, y ->
-                if (mode == CameraTracker.LOCK) track(uri, mode, x, y, "")
-                else {
-                    val input = EditText(this).apply { hint = "Your text" }
-                    AlertDialog.Builder(this).setTitle("Text to place").setView(input)
-                        .setPositiveButton("Track") { _, _ ->
-                            track(uri, mode, x, y, input.text.toString().ifBlank { "TEXT" })
-                        }.setNegativeButton("Cancel", null).show()
-                }
+    private fun openTracking(mode: Int) {
+        val uri = source ?: return pickVideo()
+        if (clip() < 0.3) return toast("Select at least 0.3 seconds")
+        if (mode == CameraTracker.STABILIZE) return track(uri, mode, 0.5f, 0.5f, "")
+        pickPoint(uri) { x, y ->
+            if (mode == CameraTracker.LOCK) track(uri, mode, x, y, "")
+            else {
+                val input = EditText(this).apply { hint = "Your text" }
+                AlertDialog.Builder(this).setTitle("Text to place").setView(input)
+                    .setPositiveButton("Track") { _, _ ->
+                        track(uri, mode, x, y, input.text.toString().ifBlank { "TEXT" })
+                    }.setNegativeButton("Cancel", null).show()
             }
-        }.show()
+        }
     }
 
     /** Shows the first trimmed frame and returns where it was tapped, as 0..1. */
-    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    @SuppressLint("ClickableViewAccessibility")
     private fun pickPoint(uri: Uri, done: (Float, Float) -> Unit) {
         val r = MediaMetadataRetriever()
         val bitmap = try {
             r.setDataSource(this, uri)
             r.getFrameAtTime((startSec() * 1e6).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
         } catch (e: Exception) { null } finally { r.release() }
-        if (bitmap == null) { status.text = "Could not read a frame"; return }
+        if (bitmap == null) return toast("Could not read a frame")
         val image = ImageView(this).apply { setImageBitmap(bitmap); adjustViewBounds = true }
         val dialog = AlertDialog.Builder(this).setTitle("Tap the spot to track").setView(image).show()
         image.setOnTouchListener { v, e ->
-            if (e.action == android.view.MotionEvent.ACTION_UP) {
+            if (e.action == MotionEvent.ACTION_UP) {
                 val p = floatArrayOf(e.x, e.y)
                 val inverse = android.graphics.Matrix()
                 image.imageMatrix.invert(inverse)
@@ -320,35 +494,23 @@ class MainActivity : Activity() {
     private fun track(uri: Uri, mode: Int, x: Float, y: Float, text: String) {
         val from = startSec()
         val to = endSec()
-        val short = if (size.selectedItemPosition == 0) 720 else 1080
+        val short = shortSide
         val t = CameraTracker(this).also { tracker = it }
-        busy(true)
-        video.stopPlayback()
-        status.text = "Tracking… keep the app open"
-        thread {
-            val out = File(cacheDir, "tracked.mp4")
-            val message = try {
-                var last = -1
-                t.process(uri, from, to, short, mode, x, y, text, out) { v ->
-                    if (v != last) { last = v; runOnUiThread { bar.progress = v } }
-                }
-                if (t.cancelled) "Cancelled" else { saveToGallery(out); "Saved to Movies/SmoothMo" }
-            } catch (e: Throwable) {
-                "Failed: ${e.message ?: e.javaClass.simpleName}"
-            }
-            runOnUiThread {
-                busy(false)
-                status.text = message
-                play(if (message.startsWith("Saved")) Uri.fromFile(out) else uri)
-            }
-        }
+        val out = File(cacheDir, "tracked.mp4")
+        job(out, { report -> t.process(uri, from, to, short, mode, x, y, text, out, report) }, { t.cancelled }, true) {}
     }
 
-    private fun busy(on: Boolean) {
-        busyOff.forEach { it.isEnabled = !on }
-        cancel.isEnabled = on
-        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    private fun savePreset() {
+        val name = EditText(this).apply { hint = "Preset name" }
+        AlertDialog.Builder(this).setTitle("Save preset").setView(name)
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString().trim()
+                if (n.isNotEmpty()) {
+                    prefs.edit().putString(n, editor.remap.encode()).apply()
+                    presetName = "★ $n"
+                    fillPresets()
+                }
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun saveToGallery(file: File) {

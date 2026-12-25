@@ -24,12 +24,12 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
 
     private val d = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val strip = 52 * d
-    private val column = 52 * d
+    private val strip = 44 * d
+    private val column = 48 * d
     private val left get() = column + 24 * d
     private val right get() = width - 24 * d
-    private val top get() = strip + 60 * d
-    private val bottom get() = height - 60 * d
+    private val top get() = strip + 30 * d
+    private val bottom get() = height - 30 * d
     private fun keyX(t: Float) = 24 * d + t * (width - 48 * d)
     private fun gx(x: Float) = left + x * (right - left)
     private fun gy(y: Float) = bottom - y * (bottom - top)
@@ -42,8 +42,21 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
         playhead = remap.keys[selected].t
     }
 
+    fun setSpeed(speed: Float) {
+        val i = remap.segment(playhead)
+        val a = remap.keys[i]
+        val p = (playhead - a.t) / (remap.keys[i + 1].t - a.t)
+        val s = selected
+        remap = remap.withSpeed(i, speed)
+        selected = s
+        // stay at the same place inside the segment
+        playhead = remap.keys[i].t + p * (remap.keys[i + 1].t - remap.keys[i].t)
+        invalidate()
+        changed()
+    }
+
     fun addKey() {
-        if (remap.keys.any { abs(it.t - playhead) < 0.03f }) return
+        if (remap.keys.any { abs(it.t - playhead) < 0.02f }) return
         val i = remap.segment(playhead)
         val k = Key(playhead, remap.valueAt(playhead), remap.keys[i].ease)
         set(remap.keys.toMutableList().apply { add(i + 1, k) })
@@ -175,14 +188,17 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
             MotionEvent.ACTION_MOVE -> when (mode) {
                 1 -> scrub(x)
                 2 -> if (selected > 0 && selected < remap.keys.size - 1 && abs(x - downX) > 6 * d) {
-                    val t = ((x - 24 * d) / (width - 48 * d))
-                        .coerceIn(remap.keys[selected - 1].t + 0.03f, remap.keys[selected + 1].t - 0.03f)
-                    playhead = t
-                    replace(selected, remap.keys[selected].copy(t = t))
+                    val lo = remap.keys[selected - 1].t + 0.01f
+                    val hi = remap.keys[selected + 1].t - 0.01f
+                    if (lo < hi) {
+                        val t = ((x - 24 * d) / (width - 48 * d)).coerceIn(lo, hi)
+                        playhead = t
+                        replace(selected, remap.keys[selected].copy(t = t))
+                    }
                 }
                 3, 4 -> {
                     val hx = ((x - left) / (right - left)).coerceIn(0f, 1f)
-                    val hy = ((bottom - y) / (bottom - top)).coerceIn(-0.4f, 1.4f)
+                    val hy = ((bottom - y) / (bottom - top)).coerceIn(-0.15f, 1.15f)
                     val i = remap.segment(playhead)
                     val e = remap.keys[i].ease
                     replace(i, remap.keys[i].copy(ease = if (mode == 3) e.copy(x1 = hx, y1 = hy) else e.copy(x2 = hx, y2 = hy)))
