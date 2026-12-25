@@ -11,14 +11,14 @@ import android.net.Uri
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
-import org.opencv.core.Point
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import java.io.File
 import java.io.RandomAccessFile
 
 class Options(
-    val curve: SpeedCurve,
+    val remap: Remap,
+    val outSeconds: Double,
     val startSec: Double,
     val endSec: Double,
     val fps: Int,
@@ -27,12 +27,9 @@ class Options(
     val inputFps: Double,      // 0 = use the file's timestamps
     val sensitivity: Int,
     val blendMode: Int,
-    val bpm: Int,
-    val loops: Int,
-    val shake: Boolean,
 )
 
-/** Streams the clip: decode two frames at a time, interpolate, encode. */
+/** Streams the clip: cache the frames, interpolate, encode. */
 class VideoProcessor(private val context: Context) {
     @Volatile var cancelled = false
 
@@ -89,10 +86,7 @@ class VideoProcessor(private val context: Context) {
             val flow = FlowInterpolator(w, h, o.sensitivity, o.blendMode).also { interp = it }
             val enc = Writer(out, w, h, o.fps, rotation).also { writer = it }
             val length = minOf(o.endSec - o.startSec, frames.time(frames.size - 1))
-            val microwave = o.curve.motion == Motion.MICROWAVE
-            val times = if (microwave) o.curve.microwaveMap(length, o.fps, o.bpm, o.loops)
-            else o.curve.timeMap(length, o.fps)
-            val perBeat = times.size / o.loops
+            val times = o.remap.timeMap(length, o.outSeconds, o.fps)
             val frame = blank(w, h)
             val sample = blank(w, h)
             var pair = -1
@@ -101,7 +95,7 @@ class VideoProcessor(private val context: Context) {
                 if (cancelled) break
                 val n = frames.indexBefore(s)
                 val span = (frames.time(n + 1) - frames.time(n)).coerceAtLeast(1e-6)
-                val step = kotlin.math.abs(times[(i + 1) % times.size] - s).coerceAtMost(length / 3)
+                val step = kotlin.math.abs(times[minOf(i + 1, times.size - 1)] - s).coerceAtMost(length / 3)
 
                 if (o.motionBlur && step > span) {
                     // very fast section: smear the real frames passed during the shutter
@@ -125,14 +119,7 @@ class VideoProcessor(private val context: Context) {
                     } else flow.render(a, b, t, frame)
                 }
 
-                if (microwave && o.shake) {
-                    // zoom punch and spin that follow the speed spikes
-                    val u = (i % perBeat).toDouble() / perBeat
-                    val speed = (step / length * perBeat / 6).coerceIn(0.0, 1.0)
-                    val angle = 5.0 * speed * if (u < 0.5) 1 else -1
-                    zoomSpin(frame, sample, angle, 1.0 + 0.18 * speed)
-                    enc.write(sample, i)
-                } else enc.write(frame, i)
+                enc.write(frame, i)
                 progress(20 + (i + 1) * 80 / times.size)
             }
             enc.finish()
@@ -142,15 +129,6 @@ class VideoProcessor(private val context: Context) {
             writer?.release()
             cache?.close()
             cacheFile.delete()
-        }
-    }
-
-    /** Mirrored edges so zooming and spinning never show black borders. */
-    private fun zoomSpin(src: Frame, dst: Frame, angle: Double, zoom: Double) {
-        for ((from, to) in listOf(src.y to dst.y, src.u to dst.u, src.v to dst.v)) {
-            val m = Imgproc.getRotationMatrix2D(Point(from.cols() / 2.0, from.rows() / 2.0), angle, zoom)
-            Imgproc.warpAffine(from, to, m, from.size(), Imgproc.INTER_LINEAR, Core.BORDER_REFLECT_101)
-            m.release()
         }
     }
 

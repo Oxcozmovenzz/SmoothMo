@@ -1,0 +1,80 @@
+package com.smoothmo.app
+
+/** Cubic bezier easing between two keyframes, the two handles in 0..1 segment space. */
+data class Ease(val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
+    fun at(p: Float): Float {
+        var lo = 0f
+        var hi = 1f
+        repeat(30) {
+            val mid = (lo + hi) / 2
+            if (bez(mid, x1, x2) < p) lo = mid else hi = mid
+        }
+        return bez((lo + hi) / 2, y1, y2)
+    }
+
+    private fun bez(u: Float, a: Float, b: Float): Float {
+        val r = 1 - u
+        return 3 * r * r * u * a + 3 * r * u * u * b + u * u * u
+    }
+
+    companion object {
+        val LINEAR = Ease(0f, 0f, 1f, 1f)
+        val SMOOTH = Ease(0.5f, 0f, 0.5f, 1f)
+        val SOFT = Ease(0.33f, 0f, 0.67f, 1f)
+        val IN = Ease(0.6f, 0f, 1f, 1f)
+        val OUT = Ease(0f, 0f, 0.4f, 1f)
+        val SHARP = Ease(0.85f, 0f, 0.15f, 1f)
+        val OVERSHOOT = Ease(0.35f, -0.4f, 0.65f, 1.4f)
+        val ALL = listOf(LINEAR, SMOOTH, SOFT, IN, OUT, SHARP, OVERSHOOT)
+    }
+}
+
+/** t = position on the output timeline, v = position in the source clip, both 0..1. */
+data class Key(val t: Float, val v: Float, val ease: Ease = Ease.SMOOTH)
+
+/** A time remap. length = output duration as a multiple of the trimmed clip. */
+data class Remap(val keys: List<Key>, val length: Float) {
+    fun segment(t: Float) = keys.indexOfLast { it.t <= t }.coerceIn(0, keys.size - 2)
+
+    fun valueAt(t: Float): Float {
+        val i = segment(t)
+        val a = keys[i]
+        val b = keys[i + 1]
+        val p = ((t - a.t) / (b.t - a.t)).coerceIn(0f, 1f)
+        return (a.v + (b.v - a.v) * a.ease.at(p)).coerceIn(0f, 1f)
+    }
+
+    /** Source time in seconds for every output frame. */
+    fun timeMap(clip: Double, seconds: Double, fps: Int): DoubleArray {
+        val n = maxOf(2, Math.round(seconds * fps).toInt())
+        return DoubleArray(n) { valueAt(it.toFloat() / (n - 1)) * clip }
+    }
+
+    fun encode() = "$length;" + keys.joinToString(";") {
+        "${it.t},${it.v},${it.ease.x1},${it.ease.y1},${it.ease.x2},${it.ease.y2}"
+    }
+
+    companion object {
+        fun decode(s: String): Remap {
+            val parts = s.split(";")
+            return Remap(parts.drop(1).map {
+                val n = it.split(",").map(String::toFloat)
+                Key(n[0], n[1], Ease(n[2], n[3], n[4], n[5]))
+            }, parts[0].toFloat())
+        }
+
+        private fun line(speed: Float) = Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 1 / speed)
+
+        val PRESETS: LinkedHashMap<String, Remap> = linkedMapOf(
+            "Microwave" to Remap(listOf(Key(0f, 0f), Key(0.5f, 1f), Key(1f, 0f)), 4f),
+            "Fast Remap" to Remap(listOf(Key(0f, 0f, Ease.SHARP), Key(0.5f, 0.5f, Ease.SHARP), Key(1f, 1f)), 1.5f),
+            "Velocity (fast, slow, fast)" to Remap(
+                listOf(Key(0f, 0f, Ease.OUT), Key(0.25f, 0.42f, Ease.LINEAR), Key(0.75f, 0.58f, Ease.IN), Key(1f, 1f)), 2f),
+            "Smooth 75%" to line(0.75f),
+            "Smooth 50%" to line(0.5f),
+            "Smooth 25%" to line(0.25f),
+            "Smooth 10%" to line(0.1f),
+            "Reverse" to Remap(listOf(Key(0f, 1f, Ease.LINEAR), Key(1f, 0f, Ease.LINEAR)), 1f),
+        )
+    }
+}

@@ -8,12 +8,17 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.widget.*
 import org.opencv.android.OpenCVLoader
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private var source: Uri? = null
@@ -22,149 +27,108 @@ class MainActivity : Activity() {
     private var tracker: CameraTracker? = null
 
     private lateinit var video: VideoView
-    private lateinit var curve: CurveView
+    private lateinit var still: ImageView
+    private lateinit var editor: RemapView
     private lateinit var status: TextView
     private lateinit var bar: ProgressBar
     private lateinit var start: SeekBar
     private lateinit var end: SeekBar
-    private lateinit var moment: SeekBar
+    private lateinit var value: SeekBar
+    private lateinit var lengthBar: SeekBar
     private lateinit var trimLabel: TextView
+    private lateinit var valueLabel: TextView
+    private lateinit var lengthLabel: TextView
     private lateinit var presets: Spinner
     private lateinit var fps: Spinner
-    private lateinit var direction: Spinner
     private lateinit var size: Spinner
-    private lateinit var blur: CheckBox
+    private lateinit var interpolation: Spinner
     private lateinit var inputRate: Spinner
-    private lateinit var blendMode: Spinner
     private lateinit var sensitivity: SeekBar
-    private lateinit var speed: SeekBar
-    private lateinit var bpm: SeekBar
-    private lateinit var loops: SeekBar
-    private lateinit var shake: CheckBox
-    private lateinit var microwaveBox: LinearLayout
-    private val busyOff = ArrayList<Button>()
+    private lateinit var blur: CheckBox
     private lateinit var cancel: Button
-    private var baseCurve = SpeedCurve.PRESETS.values.first()
+    private val busyOff = ArrayList<Button>()
 
-    private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
-    private fun allPresets() = LinkedHashMap(SpeedCurve.PRESETS).apply {
-        prefs.all.forEach { (k, v) -> put("★ $k", SpeedCurve.decode(v as String)) }
+    // frame preview, decoded off the UI thread
+    private val frames = Executors.newSingleThreadExecutor()
+    private val latest = AtomicInteger()
+    private var retriever: MediaMetadataRetriever? = null
+
+    private val prefs by lazy { getSharedPreferences("remaps", MODE_PRIVATE) }
+    private fun allPresets() = LinkedHashMap(Remap.PRESETS).apply {
+        prefs.all.forEach { (k, v) -> put("★ $k", Remap.decode(v as String)) }
     }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-        fun label(t: String) = TextView(this).also { it.text = t; root.addView(it) }
-        fun button(t: String, f: () -> Unit) = Button(this).also { b -> b.text = t; b.setOnClickListener { f() }; root.addView(b) }
-        fun slider(value: Int) = SeekBar(this).also { it.max = 1000; it.progress = value; root.addView(it) }
-        fun spinner(items: List<String>) = Spinner(this).also { it.adapter = adapter(items); root.addView(it) }
+        val dp = resources.displayMetrics.density
+        fun px(n: Int) = (n * dp).toInt()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(12), px(12), px(12), px(12)) }
+        fun label(t: String, into: LinearLayout = root) = TextView(this).also { it.text = t; into.addView(it) }
+        fun button(t: String, into: LinearLayout = root, f: () -> Unit) = Button(this).also { b ->
+            b.text = t
+            b.setOnClickListener { f() }
+            if (into === root) into.addView(b)
+            else into.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        fun slider(max: Int, at: Int, into: LinearLayout = root) = SeekBar(this).also { it.max = max; it.progress = at; into.addView(it) }
+        fun spinner(items: List<String>, into: LinearLayout = root) = Spinner(this).also { it.adapter = adapter(items); into.addView(it) }
+        fun row() = LinearLayout(this).also { root.addView(it) }
 
         busyOff += button("Pick video") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
         }
+        val screen = FrameLayout(this)
+        still = ImageView(this)
         video = VideoView(this)
-        root.addView(video, LinearLayout.LayoutParams(MATCH_PARENT, pad * 14))
+        screen.addView(video, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
+        screen.addView(still, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.addView(screen, LinearLayout.LayoutParams(MATCH_PARENT, px(260)))
         video.setOnPreparedListener { it.isLooping = true; video.start() }
 
-        trimLabel = label("Trim")
-        start = slider(0)
-        end = slider(1000)
-        onChange(start) { showTrim(); video.seekTo((startSec() * 1000).toInt()) }
-        onChange(end) { showTrim(); video.seekTo((endSec() * 1000).toInt()) }
+        trimLabel = label("Clip to use")
+        start = slider(1000, 0)
+        end = slider(1000, 1000)
+        onChange(start) { showTrim(); showFrame(startSec()) }
+        onChange(end) { showTrim(); showFrame(endSec()) }
 
-        label("Preset")
         presets = spinner(allPresets().keys.toList())
-        label("Quick smooth speed")
-        val speeds = LinearLayout(this)
-        for (percent in listOf(75, 50, 25, 10)) speeds.addView(
-            Button(this).apply {
-                text = "$percent%"
-                setOnClickListener {
-                    val i = allPresets().keys.indexOf("Smooth $percent%")
-                    if (presets.selectedItemPosition != i) presets.setSelection(i) else {
-                        // already selected: undo any edits to it
-                        baseCurve = SpeedCurve.flat(percent / 100f)
-                        curve.curve = baseCurve
-                        moment.progress = 500
-                        direction.setSelection(0)
-                    }
-                }
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        root.addView(speeds)
-        val speedLabel = label("Custom speed: 50%")
-        speed = slider(400)
-        speed.max = 900
-        speed.progress = 400
-        onChange(speed) {
-            val percent = 10 + speed.progress / 10
-            speedLabel.text = "Custom speed: $percent%"
-            baseCurve = SpeedCurve.flat(percent / 100f)
-            curve.curve = baseCurve
-            direction.setSelection(0)
-        }
-        label("Direction")
-        direction = spinner(Motion.values().map { it.label })
-        microwaveBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
-        val bpmLabel = TextView(this).apply { text = "Song tempo: 120 BPM (one swing per beat)" }
-        bpm = SeekBar(this).apply { max = 140; progress = 60 }
-        val loopLabel = TextView(this).apply { text = "Beats: 4" }
-        loops = SeekBar(this).apply { max = 15; progress = 3 }
-        shake = CheckBox(this).apply { text = "Zoom punch and spin"; isChecked = true }
-        listOf(
-            TextView(this).apply { text = "Microwave: trim to one movement, about 0.5 to 1.5s. Trim start = first frame, trim end = peak." },
-            bpmLabel, bpm, loopLabel, loops, shake
-        ).forEach { microwaveBox.addView(it) }
-        onChange(bpm) { bpmLabel.text = "Song tempo: ${60 + bpm.progress} BPM (one swing per beat)" }
-        onChange(loops) { loopLabel.text = "Beats: ${1 + loops.progress}" }
-        root.addView(microwaveBox)
-        direction.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
-                val micro = pos == Motion.MICROWAVE.ordinal
-                microwaveBox.visibility = if (micro) android.view.View.VISIBLE else android.view.View.GONE
-                // the beat controls replace the speed graph
-                curve.visibility = if (micro) android.view.View.GONE else android.view.View.VISIBLE
-                if (micro) blur.isChecked = true
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
-        label("Effect moment (move the ramp earlier or later)")
-        moment = slider(500)
-        curve = CurveView(this)
-        root.addView(curve, LinearLayout.LayoutParams(MATCH_PARENT, pad * 13))
-        label("Drag dots. Tap to add. Hold a dot to delete.")
-        presets.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
-                baseCurve = allPresets().values.elementAt(pos)
-                moment.progress = 500
-                curve.curve = baseCurve
-                direction.setSelection(baseCurve.motion.ordinal)
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
-        onChange(moment) { curve.curve = baseCurve.centeredAt(moment.progress / 1000f) }
-        button("Save as my preset") { savePreset() }
+        label("Time Remap").apply { textSize = 18f }
+        editor = RemapView(this) { refresh() }
+        root.addView(editor, LinearLayout.LayoutParams(MATCH_PARENT, px(380)))
+        val keys = row()
+        button("+ Keyframe", keys) { editor.addKey() }
+        button("Delete", keys) { editor.deleteKey() }
+        button("Save preset", keys) { savePreset() }
+        valueLabel = label("")
+        value = slider(1000, 1000)
+        onChange(value) { editor.setValue(value.progress / 1000f) }
+        lengthLabel = label("")
+        lengthBar = slider(600, 40)
+        onChange(lengthBar) { refresh() }
 
-        label("Twixtor: input frame rate of your clip")
-        inputRate = spinner(listOf("Auto", "23.976", "24", "25", "30", "60"))
-        label("Twixtor: frame blending")
-        blendMode = spinner(listOf("Warp + smart blend (smoothest)", "Warp only (sharper)", "Frame blend (no warping)"))
-        val senseLabel = label("Twixtor: motion sensitivity 75")
-        sensitivity = slider(75)
-        sensitivity.max = 100
-        sensitivity.progress = 75
-        onChange(sensitivity) { senseLabel.text = "Twixtor: motion sensitivity ${sensitivity.progress}" }
-        label("Output frame rate")
+        presets.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) = loadPreset()
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
+        label("Time interpolation")
+        interpolation = spinner(listOf("Optical flow (smooth)", "Optical flow (sharp)", "Frame blend"))
+        val advanced = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        button("Advanced") { advanced.visibility = if (advanced.visibility == View.GONE) View.VISIBLE else View.GONE }
+        root.addView(advanced)
+        label("Input frame rate of your clip", advanced)
+        inputRate = spinner(listOf("Auto", "23.976", "24", "25", "30", "60"), advanced)
+        val senseLabel = label("Motion sensitivity 75", advanced)
+        sensitivity = slider(100, 75, advanced)
+        onChange(sensitivity) { senseLabel.text = "Motion sensitivity ${sensitivity.progress}" }
+        blur = CheckBox(this).apply { text = "Motion blur (slower)" }
+        advanced.addView(blur)
+        label("Export")
         fps = spinner(listOf("30 fps", "60 fps"))
         fps.setSelection(1)
-        label("Export size")
         size = spinner(listOf("720p", "1080p"))
-        blur = CheckBox(this).apply { text = "Motion blur (slower)" }
-        root.addView(blur)
 
-        busyOff += button("Quick preview (360p)") { run(360, false) }
+        busyOff += button("Preview (360p)") { run(360, false) }
         busyOff += button("Export to gallery") { run(if (size.selectedItemPosition == 0) 720 else 1080, true) }
         busyOff += button("Camera tracking") { openTracking() }
         cancel = button("Cancel") { processor?.cancelled = true; tracker?.cancelled = true }
@@ -187,9 +151,56 @@ class MainActivity : Activity() {
 
     private fun startSec() = duration * start.progress / 1000
     private fun endSec() = duration * end.progress / 1000
-    private fun showTrim() { trimLabel.text = "Trim: %.1fs to %.1fs".format(startSec(), endSec()) }
+    private fun clip() = (endSec() - startSec()).coerceAtLeast(0.1)
+    private fun outSeconds() = 0.1 * (lengthBar.progress + 2)
 
-    private fun selected() = curve.curve.with(Motion.values()[direction.selectedItemPosition])
+    private fun showTrim() {
+        trimLabel.text = "Clip to use: %.2fs to %.2fs".format(startSec(), endSec())
+        editor.clipSeconds = clip()
+        loadLength(editor.remap)
+        editor.invalidate()
+    }
+
+    private fun loadLength(r: Remap) {
+        lengthBar.progress = (r.length * clip() * 10 - 2).roundToInt().coerceIn(0, lengthBar.max)
+        refresh(false)
+    }
+
+    private fun loadPreset() {
+        val r = allPresets().values.elementAt(presets.selectedItemPosition)
+        editor.clipSeconds = clip()
+        editor.remap = r
+        loadLength(r)
+    }
+
+    /** Updates the labels, and the picture to the frame under the playhead. */
+    private fun refresh(picture: Boolean = true) {
+        val key = editor.remap.keys[editor.selected]
+        value.progress = (key.v * 1000).roundToInt()
+        valueLabel.text = "Selected keyframe shows source %.2fs".format(key.v * clip())
+        lengthLabel.text = "Output length: %.1fs".format(outSeconds())
+        if (picture) showFrame(startSec() + editor.remap.valueAt(editor.playhead) * clip())
+    }
+
+    private fun showFrame(sec: Double) {
+        if (source == null) return
+        val ticket = latest.incrementAndGet()
+        video.stopPlayback()
+        still.visibility = View.VISIBLE
+        frames.execute {
+            if (ticket != latest.get()) return@execute
+            val b = runCatching {
+                retriever?.getScaledFrameAtTime((sec * 1e6).toLong(), MediaMetadataRetriever.OPTION_CLOSEST, 640, 640)
+            }.getOrNull() ?: return@execute
+            runOnUiThread { if (ticket == latest.get()) still.setImageBitmap(b) }
+        }
+    }
+
+    private fun play(uri: Uri) {
+        latest.incrementAndGet()
+        still.visibility = View.GONE
+        video.setVideoURI(uri)
+    }
 
     private fun savePreset() {
         val name = EditText(this).apply { hint = "Preset name" }
@@ -197,7 +208,8 @@ class MainActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 val n = name.text.toString().trim()
                 if (n.isNotEmpty()) {
-                    prefs.edit().putString(n, selected().encode()).apply()
+                    val r = editor.remap.copy(length = (outSeconds() / clip()).toFloat())
+                    prefs.edit().putString(n, r.encode()).apply()
                     presets.adapter = adapter(allPresets().keys.toList())
                     presets.setSelection(allPresets().keys.indexOf("★ $n"))
                 }
@@ -213,29 +225,28 @@ class MainActivity : Activity() {
             r.setDataSource(this, uri)
             duration = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0) / 1000.0
         } catch (e: Exception) {
+            r.release()
             status.text = "Could not open that video"
             return
-        } finally {
-            r.release()
         }
+        frames.execute { retriever?.release(); retriever = r }
         source = uri
         start.progress = 0
-        // start with at most 5 seconds selected so the first render is manageable
-        end.progress = if (duration > 5) (5000 / duration).toInt() else 1000
+        // microwave works on one movement, so start with a short part
+        end.progress = if (duration > 1) (1000 / duration).toInt() else 1000
         showTrim()
-        video.setVideoURI(uri)
-        status.text = "Ready"
+        showFrame(startSec())
+        status.text = "Ready. Trim to one movement, then tap Preview."
     }
 
     private fun run(shortSide: Int, save: Boolean) {
         val uri = source ?: run { status.text = "Pick a video first"; return }
-        if (endSec() - startSec() < 0.3) { status.text = "Select at least 0.3 seconds"; return }
+        if (endSec() - startSec() < 0.1) { status.text = "Select a longer part"; return }
         val options = Options(
-            selected(), startSec(), endSec(),
+            editor.remap, outSeconds(), startSec(), endSec(),
             if (fps.selectedItemPosition == 0) 30 else 60, shortSide, blur.isChecked,
             doubleArrayOf(0.0, 24000.0 / 1001, 24.0, 25.0, 30.0, 60.0)[inputRate.selectedItemPosition],
-            sensitivity.progress, blendMode.selectedItemPosition,
-            60 + bpm.progress, 1 + loops.progress, shake.isChecked
+            sensitivity.progress, interpolation.selectedItemPosition
         )
         val p = VideoProcessor(this).also { processor = it }
         busy(true)
@@ -257,7 +268,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 busy(false)
                 status.text = message
-                video.setVideoURI(if (message.startsWith("Saved") || message == "Preview ready") Uri.fromFile(out) else uri)
+                play(if (message.startsWith("Saved") || message == "Preview ready") Uri.fromFile(out) else uri)
             }
         }
     }
@@ -328,7 +339,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 busy(false)
                 status.text = message
-                video.setVideoURI(if (message.startsWith("Saved")) Uri.fromFile(out) else uri)
+                play(if (message.startsWith("Saved")) Uri.fromFile(out) else uri)
             }
         }
     }
@@ -354,6 +365,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         processor?.cancelled = true
         tracker?.cancelled = true
+        frames.execute { retriever?.release(); retriever = null }
+        frames.shutdown()
         super.onDestroy()
     }
 }
