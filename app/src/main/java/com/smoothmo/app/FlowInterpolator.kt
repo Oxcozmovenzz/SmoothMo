@@ -14,9 +14,13 @@ class Frame(val y: Mat, val u: Mat, val v: Mat, var time: Double = 0.0) {
 }
 
 /** Builds in-between frames with DIS optical flow. */
-class FlowInterpolator(private val w: Int, private val h: Int) {
-    private val dis = DISOpticalFlow.create(DISOpticalFlow.PRESET_MEDIUM)
-    private val scale = minOf(1.0, 480.0 / minOf(w, h))
+class FlowInterpolator(private val w: Int, private val h: Int, sensitivity: Int, private val mode: Int) {
+    private val threshold = 12.0 + sensitivity * 0.4
+    private val dis = DISOpticalFlow.create(DISOpticalFlow.PRESET_MEDIUM).apply {
+        setFinestScale(1)
+        setVariationalRefinementIterations(10)
+    }
+    private val scale = minOf(1.0, 540.0 / minOf(w, h))
     private val small = Size((w * scale).toInt().toDouble(), (h * scale).toInt().toDouble())
     private val s0 = Mat()
     private val s1 = Mat()
@@ -48,7 +52,7 @@ class FlowInterpolator(private val w: Int, private val h: Int) {
         Core.absdiff(s0, s1, diff)
         cut = Core.mean(diff).`val`[0] > 45.0   // scene cut: never warp across it
         diff.release()
-        if (cut) return
+        if (cut || mode == BLEND) return
         dis.calc(s0, s1, f01)
         dis.calc(s1, s0, f10)
         upscale(f01, full01, w, h)
@@ -65,6 +69,12 @@ class FlowInterpolator(private val w: Int, private val h: Int) {
     fun render(a: Frame, b: Frame, t: Double, out: Frame) {
         if (t < 0.02 || (cut && t < 0.5)) return copy(a, out)
         if (t > 0.98 || cut) return copy(b, out)
+        if (mode == BLEND) {
+            Core.addWeighted(a.y, 1 - t, b.y, t, 0.0, out.y)
+            Core.addWeighted(a.u, 1 - t, b.u, t, 0.0, out.u)
+            Core.addWeighted(a.v, 1 - t, b.v, t, 0.0, out.v)
+            return
+        }
         plane(a.y, b.y, full01, full10, gridY, t, out.y)
         plane(a.u, b.u, half01, half10, gridC, t, out.u)
         plane(a.v, b.v, half01, half10, gridC, t, out.v)
@@ -84,15 +94,34 @@ class FlowInterpolator(private val w: Int, private val h: Int) {
         Imgproc.remap(a, w0, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
         Core.addWeighted(grid, 1.0, ba, -(1 - t), 0.0, map)
         Imgproc.remap(b, w1, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        val near = if (t < 0.5) w0 else w1
+        if (mode == SHARP) { near.copyTo(out); return }
         Core.addWeighted(w0, 1 - t, w1, t, 0.0, out)
-        // where the two warps disagree (hidden or new areas) use the nearer one to avoid ghosting
+        // where the warps disagree (hidden areas), fade to the nearer one; a soft edge avoids speckles
         Core.absdiff(w0, w1, mask)
-        Imgproc.threshold(mask, mask, 32.0, 255.0, Imgproc.THRESH_BINARY)
-        (if (t < 0.5) w0 else w1).copyTo(out, mask)
+        Imgproc.threshold(mask, mask, threshold, 255.0, Imgproc.THRESH_BINARY)
+        Imgproc.blur(mask, mask, Size(9.0, 9.0))
+        mask.convertTo(alpha, CvType.CV_32F, 1.0 / 255)
+        out.convertTo(base, CvType.CV_32F)
+        near.convertTo(delta, CvType.CV_32F)
+        Core.subtract(delta, base, delta)
+        Core.multiply(delta, alpha, delta)
+        Core.add(base, delta, base)
+        base.convertTo(out, CvType.CV_8U)
     }
 
+    private val alpha = Mat()
+    private val base = Mat()
+    private val delta = Mat()
+
     fun release() {
-        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, w0, w1, mask)
+        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, w0, w1, mask, alpha, base, delta)
             .forEach { it.release() }
+    }
+
+    companion object {
+        const val SMART = 0
+        const val SHARP = 1
+        const val BLEND = 2
     }
 }

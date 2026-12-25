@@ -7,6 +7,6 @@ A slow-motion and time-remap tool for video editors (Android 10+). Not a full ed
 - Save your own presets, trim, 30/60 fps, 720p/1080p, motion blur, quick preview
 - Output has no sound
 
-Planned: point tracking and stabilization.
+Camera tracking (2D, not a 3D camera solve): stick text to the scene, stabilize, or lock onto a point.
 
 **Install:** open Releases, download `SmoothMo.apk`.

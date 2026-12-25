@@ -16,7 +16,7 @@ enum class Motion(val label: String) {
             FORWARD -> listOf(0.0, 1.0)
             REVERSE -> listOf(1.0, 0.0)
             BOOMERANG -> listOf(0.0, 1.0, 0.0)
-            MICROWAVE -> listOf(0.0, 0.35, 0.2, 0.55, 0.4, 0.75, 0.6, 1.0)
+            MICROWAVE -> listOf(0.0, 1.0, 0.0) // timed by microwaveMap
         }
         return stops.zipWithNext()
     }
@@ -52,13 +52,30 @@ class SpeedCurve(keys: List<Key>, val motion: Motion = Motion.FORWARD) {
             while (done < length - 1e-9) {
                 val s = from * duration + dir * done
                 out.add(s.coerceIn(0.0, duration))
-                var v = speedAt((s / duration).toFloat()).toDouble()
-                // microwave: every leg snaps in fast, then settles
-                if (motion == Motion.MICROWAVE) v *= 1.8 - 1.3 * (done / length)
+                val v = speedAt((s / duration).toFloat()).toDouble()
                 done += v * dt
             }
         }
         return out.toDoubleArray()
+    }
+
+    /**
+     * Three keyframes on the value graph: start, peak (on the off-beat), start (next beat).
+     * Fast off each beat, nearly still at the peak.
+     */
+    fun microwaveMap(length: Double, fps: Int, bpm: Int, loops: Int): DoubleArray {
+        val perBeat = maxOf(4, Math.round(60.0 / bpm * fps).toInt())
+        return DoubleArray(perBeat * loops) { i ->
+            val u = (i % perBeat).toDouble() / perBeat
+            val value = if (u < 0.5) {
+                val r = 1 - u * 2
+                1 - r * r * r
+            } else {
+                val a = (u - 0.5) * 2
+                1 - a * a * a
+            }
+            value * length
+        }
     }
 
     fun with(m: Motion) = SpeedCurve(keys, m)
@@ -96,7 +113,7 @@ class SpeedCurve(keys: List<Key>, val motion: Motion = Motion.FORWARD) {
 
         val PRESETS: LinkedHashMap<String, SpeedCurve> = linkedMapOf(
             "Velocity Edit" to c(0f to 2.5f, 0.3f to 2.5f, 0.5f to 0.25f, 0.7f to 2.5f, 1f to 2.5f),
-            "Microwave" to c(0f to 2f, 1f to 2f).with(Motion.MICROWAVE),
+            "Microwave" to flat(1f).with(Motion.MICROWAVE),
             "Fast Remap" to c(0f to 3.5f, 0.2f to 3.5f, 0.32f to 0.4f, 0.45f to 3.5f, 0.65f to 3.5f, 0.78f to 0.3f, 1f to 0.3f),
             "Smooth 75%" to flat(0.75f),
             "Smooth 50%" to flat(0.5f),

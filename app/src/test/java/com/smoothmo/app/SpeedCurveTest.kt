@@ -24,6 +24,15 @@ class SpeedCurveTest {
         for (i in 1 until t.size) assertTrue(t[i] < t[i - 1])
     }
 
+    @Test fun microwaveGoesStartPeakStart() {
+        val t = SpeedCurve.flat(1f).microwaveMap(1.0, 60, 120, 2)
+        assertEquals(60, t.size)
+        assertEquals(0.0, t[0], 1e-9)
+        assertEquals(1.0, t[15], 1e-9)
+        assertEquals(0.0, t[30], 1e-9)
+        assertTrue(t[1] - t[0] > 5 * (t[15] - t[14])) // fast on the beat, slow at the peak
+    }
+
     @Test fun oldSavedPresetsStillLoad() {
         assertEquals(Motion.FORWARD, SpeedCurve.decode("0.0,1.0;1.0,0.5").motion)
     }
