@@ -1,0 +1,98 @@
+package com.smoothmo.app
+
+import org.opencv.core.Core
+import org.opencv.core.CvType
+import org.opencv.core.Mat
+import org.opencv.core.Scalar
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
+import org.opencv.video.DISOpticalFlow
+
+/** One video frame as separate Y, U, V planes. */
+class Frame(val y: Mat, val u: Mat, val v: Mat, var time: Double = 0.0) {
+    fun release() { y.release(); u.release(); v.release() }
+}
+
+/** Builds in-between frames with DIS optical flow. */
+class FlowInterpolator(private val w: Int, private val h: Int) {
+    private val dis = DISOpticalFlow.create(DISOpticalFlow.PRESET_MEDIUM)
+    private val scale = minOf(1.0, 480.0 / minOf(w, h))
+    private val small = Size((w * scale).toInt().toDouble(), (h * scale).toInt().toDouble())
+    private val s0 = Mat()
+    private val s1 = Mat()
+    private val f01 = Mat()
+    private val f10 = Mat()
+    private val full01 = Mat()
+    private val full10 = Mat()
+    private val half01 = Mat()
+    private val half10 = Mat()
+    private val gridY = grid(w, h)
+    private val gridC = grid(w / 2, h / 2)
+    private var cut = false
+
+    private fun grid(gw: Int, gh: Int): Mat {
+        val m = Mat(gh, gw, CvType.CV_32FC2)
+        val row = FloatArray(gw * 2)
+        for (y in 0 until gh) {
+            for (x in 0 until gw) { row[x * 2] = x.toFloat(); row[x * 2 + 1] = y.toFloat() }
+            m.put(y, 0, row)
+        }
+        return m
+    }
+
+    /** Call once for each new pair of source frames. */
+    fun setPair(a: Frame, b: Frame) {
+        Imgproc.resize(a.y, s0, small, 0.0, 0.0, Imgproc.INTER_AREA)
+        Imgproc.resize(b.y, s1, small, 0.0, 0.0, Imgproc.INTER_AREA)
+        val diff = Mat()
+        Core.absdiff(s0, s1, diff)
+        cut = Core.mean(diff).`val`[0] > 45.0   // scene cut: never warp across it
+        diff.release()
+        if (cut) return
+        dis.calc(s0, s1, f01)
+        dis.calc(s1, s0, f10)
+        upscale(f01, full01, w, h)
+        upscale(f10, full10, w, h)
+        upscale(f01, half01, w / 2, h / 2)
+        upscale(f10, half10, w / 2, h / 2)
+    }
+
+    private fun upscale(src: Mat, dst: Mat, tw: Int, th: Int) {
+        Imgproc.resize(src, dst, Size(tw.toDouble(), th.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+        Core.multiply(dst, Scalar(tw / small.width, th / small.height), dst)
+    }
+
+    fun render(a: Frame, b: Frame, t: Double, out: Frame) {
+        if (t < 0.02 || (cut && t < 0.5)) return copy(a, out)
+        if (t > 0.98 || cut) return copy(b, out)
+        plane(a.y, b.y, full01, full10, gridY, t, out.y)
+        plane(a.u, b.u, half01, half10, gridC, t, out.u)
+        plane(a.v, b.v, half01, half10, gridC, t, out.v)
+    }
+
+    fun copy(src: Frame, out: Frame) {
+        src.y.copyTo(out.y); src.u.copyTo(out.u); src.v.copyTo(out.v)
+    }
+
+    private val map = Mat()
+    private val w0 = Mat()
+    private val w1 = Mat()
+    private val mask = Mat()
+
+    private fun plane(a: Mat, b: Mat, ab: Mat, ba: Mat, grid: Mat, t: Double, out: Mat) {
+        Core.addWeighted(grid, 1.0, ab, -t, 0.0, map)
+        Imgproc.remap(a, w0, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        Core.addWeighted(grid, 1.0, ba, -(1 - t), 0.0, map)
+        Imgproc.remap(b, w1, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        Core.addWeighted(w0, 1 - t, w1, t, 0.0, out)
+        // where the two warps disagree (hidden or new areas) use the nearer one to avoid ghosting
+        Core.absdiff(w0, w1, mask)
+        Imgproc.threshold(mask, mask, 32.0, 255.0, Imgproc.THRESH_BINARY)
+        (if (t < 0.5) w0 else w1).copyTo(out, mask)
+    }
+
+    fun release() {
+        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, w0, w1, mask)
+            .forEach { it.release() }
+    }
+}
