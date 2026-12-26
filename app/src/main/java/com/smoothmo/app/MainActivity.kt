@@ -5,7 +5,7 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.RectF
+import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -14,8 +14,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -52,11 +50,12 @@ class MainActivity : Activity() {
     // Time remap settings
     private var frameBlend = false
 
-    // Tracking settings
-    private var trackMode = Track.TEXT
-    private var words = "TEXT"
-    private var wordSize = 0.1f
-    private var wordColor = Color.WHITE
+    // Tracking
+    private var track: Track? = null
+    private var backwards = false
+    private var followShape = true
+    @Volatile private var stopTracking = false
+    private var tracking = false
 
     private var processor: VideoProcessor? = null
     private var renderer: TrackRenderer? = null
@@ -84,8 +83,9 @@ class MainActivity : Activity() {
     private lateinit var frameField: DragField
     private lateinit var speedField: DragField
     private lateinit var twixSpeed: DragField
-    private lateinit var scrub: SeekBar
+    private lateinit var timeline: TimelineView
     private lateinit var trackStatus: TextView
+    private lateinit var trackButton: TextView
     private val panels = ArrayList<View>()
     private val d by lazy { resources.displayMetrics.density }
     private fun px(n: Int) = (n * d).toInt()
@@ -260,12 +260,20 @@ class MainActivity : Activity() {
 
     private fun remapPanel(): View {
         val p = column()
-        val top = row().apply { setPadding(px(6), px(5), px(6), 0) }
-        top.put(pill("Presets") { presetDialog() }, 0, weight = 1f, margin = px(2))
-        top.put(pill("Save") { savePreset() }, 0, weight = 1f, margin = px(2))
-        top.put(pill("+ Key") { stop(); editor.addKey() }, 0, weight = 1f, margin = px(2))
-        top.put(pill("Delete") { stop(); editor.deleteKey() }, 0, weight = 1f, margin = px(2))
-        p.put(top)
+        fun buttons(vararg items: Pair<String, () -> Unit>) {
+            val line = row().apply { setPadding(px(6), px(4), px(6), 0) }
+            for ((name, action) in items) line.put(pill(name) { action() }.apply { setPadding(0, px(7), 0, px(7)) }, 0, weight = 1f, margin = px(2))
+            p.put(line)
+        }
+        buttons(
+            "Presets" to { presetDialog() }, "Save" to { savePreset() },
+            "Easy Ease" to { stop(); editor.easyEase() }, "Linear" to { stop(); editor.linear() },
+        )
+        buttons(
+            "+ Key" to { stop(); editor.addKey() }, "Delete" to { stop(); editor.deleteKey() },
+            "Copy" to { editor.copyValue(); toast("Keyframe copied") },
+            "Paste" to { stop(); if (!editor.pasteValue()) toast("Copy a keyframe first") },
+        )
         val fields = row().apply { setPadding(px(6), 0, px(6), 0) }
         frameField = DragField(this, "SOURCE TIME", "drag ▲ later ▼ earlier") { up ->
             stop()
@@ -291,38 +299,42 @@ class MainActivity : Activity() {
     }
 
     private fun trackPanel(): View {
-        val p = column().apply { setPadding(px(10), px(6), px(10), px(12)) }
-        choices(p, "What to do", listOf("Add text", "Stabilize", "Lock on target"), 0) {
-            trackMode = it
-            resetTrack()
-        }
-        val actions = row()
-        actions.put(pill("Track") { analyse() }.apply { setTextColor(Theme.ACCENT) }, 0, weight = 1f, margin = px(2))
-        actions.put(pill("Reset") { resetTrack() }, 0, weight = 1f, margin = px(2))
-        p.put(actions)
+        val p = column().apply { setPadding(px(10), px(8), px(10), px(8)) }
         trackStatus = caption(p, "")
-        scrub = slider(1000, 0) { showTracked(it) }
-        p.put(scrub)
-        caption(p, "Text")
-        p.put(EditText(this).apply {
-            setText(words)
-            setTextColor(Color.WHITE)
-            isSingleLine = true
-            addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { words = s.toString(); titleChanged() }
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            })
-        })
-        caption(p, "Text size")
-        p.put(slider(100, 30) { wordSize = 0.04f + it / 500f; titleChanged() })
-        val colors = listOf(Color.WHITE, Color.YELLOW, Theme.ACCENT, Color.RED, Color.GREEN)
-        choices(p, "Colour", listOf("White", "Yellow", "Blue", "Red", "Green"), 0) { wordColor = colors[it]; titleChanged() }
+        val transport = row()
+        transport.put(pill("|◀") { seek(0) }, 0, weight = 1f, margin = px(2))
+        transport.put(pill("◀ 1") { seek(timeline.index - 1) }, 0, weight = 1f, margin = px(2))
+        transport.put(pill("1 ▶") { seek(timeline.index + 1) }, 0, weight = 1f, margin = px(2))
+        transport.put(pill("▶|") { seek(Int.MAX_VALUE) }, 0, weight = 1f, margin = px(2))
+        p.put(transport)
+        timeline = TimelineView(this) { seek(it) }
+        p.put(timeline, h = px(70), margin = px(4))
+        val actions = row()
+        actions.put(pill("⚙") { trackSettings() }, 0, weight = 1f, margin = px(2))
+        actions.put(pill("→") {
+            backwards = !backwards
+            it.text = if (backwards) "←" else "→"
+        }, 0, weight = 1f, margin = px(2))
+        trackButton = pill("Track") { toggleTracking() }.apply {
+            setTextColor(Color.BLACK)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            background = Theme.rounded(Color.WHITE, 10 * d)
+        }
+        actions.put(trackButton, 0, weight = 2f, margin = px(2))
+        p.put(actions)
+        val tools = row()
+        for ((name, action) in listOf<Pair<String, () -> Unit>>(
+            "Connect" to { connect() }, "Adjust" to { adjust() },
+            "Delete" to { preview.sticker = null; preview.mode = Track.STICKER; preview.invalidate() },
+            "Clear" to { clearTrack() },
+        )) tools.put(pill(name) { action() }, 0, weight = 1f, margin = px(2))
+        p.put(tools, margin = px(4))
+        caption(p, "Drag the circle onto a clear detail. The bar under it resizes. Dragging on a tracked frame corrects it.")
         return ScrollView(this).apply { addView(p) }
     }
 
     // ---------- navigation and clip ----------
-    private fun open(which: Int) {
+    internal fun open(which: Int) {
         cancelAll()
         stop()
         tool = which
@@ -331,8 +343,7 @@ class MainActivity : Activity() {
         if (which == HOME) return
         heading.text = listOf("Twixtor", "Time Remap", "Tracking")[which]
         panels.forEachIndexed { i, v -> v.visibility = if (i == which) View.VISIBLE else View.GONE }
-        preview.track = null
-        preview.box = null
+        resetPreview()
         renderedOf = ""
         if (source == null) {
             info.text = "Tap Change video to add one"
@@ -349,12 +360,11 @@ class MainActivity : Activity() {
 
     private fun clipChanged() {
         stop()
-        preview.track = null
-        preview.box = null
+        resetPreview()
         when (tool) {
             TWIXTOR -> twixChanged()
             REMAP -> { editor.clipSeconds = clip(); editor.invalidate(); remapEdited(false) }
-            TRACK -> trackStatus.text = "Tap Track, then drag the box over your target and tap Track again."
+            TRACK -> startTracker()
         }
     }
 
@@ -365,6 +375,7 @@ class MainActivity : Activity() {
 
     private fun showSource(sec: Double) {
         val uri = source ?: return
+        if (tool == TRACK) return
         video.stopPlayback()
         preview.visibility = View.VISIBLE
         worker.execute {
@@ -386,9 +397,20 @@ class MainActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         val uri = data?.data ?: return
         if (request == 1 && result == RESULT_OK) load(uri)
+        if (request == 2 && result == RESULT_OK) {
+            val image = runCatching {
+                val source = android.graphics.ImageDecoder.createSource(contentResolver, uri)
+                android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val big = maxOf(info.size.width, info.size.height)
+                    if (big > 1024) decoder.setTargetSampleSize(big / 1024 + 1)
+                }
+            }.getOrNull()
+            if (image == null) toast("Could not open that image") else attach(Sticker(image))
+        }
     }
 
-    private fun load(uri: Uri) {
+    internal fun load(uri: Uri) {
         val r = MediaMetadataRetriever()
         try {
             r.setDataSource(this, uri)
@@ -438,6 +460,7 @@ class MainActivity : Activity() {
                 val i = p.index(elapsed % maxOf(0.1, p.length))
                 preview.index = i
                 preview.frame = p.frames[i]
+                timeline.index = i
             }
             handler.postDelayed(this, 16)
         }
@@ -452,6 +475,7 @@ class MainActivity : Activity() {
 
     private fun play() {
         if (source == null) return pickVideo()
+        if (tracking) return
         if (playing || video.isPlaying) return stop()
         if (tool == TWIXTOR) {
             val file = File(cacheDir, "preview.mp4")
@@ -545,71 +569,178 @@ class MainActivity : Activity() {
     }
 
     // ---------- tracking ----------
-    private fun title() = Title(words.ifBlank { " " }, wordSize, wordColor)
-
-    private fun titleChanged() {
-        preview.title = title()
-        preview.invalidate()
-    }
-
-    private fun resetTrack() {
-        stop()
+    private fun resetPreview() {
+        stopTracking = true
+        track = null
         preview.track = null
-        preview.box = null
-        scrub.progress = 0
-        trackStatus.text = "Tap Track, then drag the box over your target and tap Track again."
-        proxy?.let { if (proxyOf == clipKey()) preview.frame = it.frames[0] }
-        preview.invalidate()
+        preview.target = false
+        preview.sticker = null
+        preview.mode = Track.STICKER
+        preview.dots = emptyList()
+        preview.following = null
+        preview.index = 0
+        timeline.frames = emptyList()
     }
 
-    private fun analyse() {
-        stop()
+    private fun startTracker() {
+        trackStatus.text = "Loading…"
         withProxy { p ->
             val first = p.frames[0]
-            if (preview.box == null && trackMode != Track.STABILIZE) {
-                // first tap: show the box to place over the target
-                val side = minOf(first.width, first.height) / 4f
-                preview.box = RectF(first.width / 2f - side / 2, first.height / 2f - side / 2,
-                    first.width / 2f + side / 2, first.height / 2f + side / 2)
-                preview.boxEditable = true
-                preview.track = null
-                preview.frame = first
-                trackStatus.text = "Drag the box onto your target (corner circle resizes), then tap Track."
-                return@withProxy
-            }
-            val box = preview.box ?: RectF(0f, 0f, first.width.toFloat(), first.height.toFloat())
-            val mode = trackMode
-            val key = proxyOf
-            busy("Tracking…")
-            thread {
-                val result = runCatching {
-                    Track.analyse(p.frames, RectF(box), mode) { v -> runOnUiThread { percent.text = "$v%" } }
+            timeline.frames = p.frames
+            timeline.tracked = { track?.moves?.getOrNull(it) != null }
+            preview.circle = PointF(first.width / 2f, first.height / 2f)
+            preview.radius = minOf(first.width, first.height) / 10f
+            preview.target = true
+            preview.moved = { timeline.invalidate() }
+            preview.frame = first
+            trackStatus.text = "Place the circle on your target, then tap Track."
+        }
+    }
+
+    private fun seek(to: Int) {
+        val p = proxy ?: return
+        if (tracking || timeline.frames.isEmpty()) return
+        stop()
+        val i = to.coerceIn(0, p.frames.size - 1)
+        timeline.index = i
+        preview.index = i
+        preview.frame = p.frames[i]
+    }
+
+    private fun toggleTracking() {
+        if (tracking) { stopTracking = true; return }
+        val p = proxy ?: return startTracker()
+        if (timeline.frames.isEmpty()) return startTracker()
+        stop()
+        val from = timeline.index
+        val direction = if (backwards) -1 else 1
+        if (from + direction !in p.frames.indices) {
+            return toast("No frames that way. Move the playhead or flip the arrow.")
+        }
+        val data = track ?: Track(
+            p.frames.size, p.frames[0].width, p.frames[0].height, PointF(preview.circle.x, preview.circle.y), preview.radius
+        ).also {
+            // the circle was placed on the current frame
+            it.moves[from] = Move.STILL
+            track = it
+        }
+        preview.track = data
+        preview.mode = Track.STICKER
+        preview.circle = data.point(from)
+        tracking = true
+        stopTracking = false
+        trackButton.text = "Stop"
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        thread {
+            val tracker = Tracker(data, followShape)
+            var i = from
+            var lost = false
+            var error: String? = null
+            try {
+                tracker.begin(p.frames[i], i)
+                while (!stopTracking && i + direction in p.frames.indices) {
+                    val next = i + direction
+                    if (!tracker.step(p.frames[next], i, next)) { lost = true; break }
+                    i = next
+                    val shown = i
+                    val dots = tracker.dots
+                    val at = data.point(shown)
+                    val done = ((shown - from) * direction * 100) / maxOf(1, if (direction > 0) p.frames.size - 1 - from else from)
+                    runOnUiThread {
+                        if (track !== data) return@runOnUiThread
+                        preview.index = shown
+                        preview.dots = dots
+                        preview.following = at
+                        preview.frame = p.frames[shown]
+                        timeline.index = shown
+                        trackStatus.text = "Tracking $done%"
+                    }
+                    // slow enough to watch
+                    Thread.sleep(25)
                 }
-                runOnUiThread {
-                    idle()
-                    if (tool != TRACK || key != clipKey() || mode != trackMode) return@runOnUiThread
-                    result.onSuccess {
-                        preview.box = box
-                        preview.boxEditable = false
-                        preview.track = it
-                        preview.title = title()
-                        scrub.progress = 0
-                        showTracked(0)
-                        trackStatus.text = if (it.lostFrames == 0) "Tracked ${it.moves.size} frames. Scrub to check, then Export."
-                        else "Lost the target in ${it.lostFrames} frames. Reset and box a sharper detail."
-                    }.onFailure { toast("Tracking failed: ${it.message}") }
+            } catch (e: Throwable) {
+                error = e.message ?: e.javaClass.simpleName
+            } finally {
+                tracker.end()
+            }
+            runOnUiThread {
+                tracking = false
+                trackButton.text = "Track"
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                preview.following = null
+                preview.dots = emptyList()
+                preview.invalidate()
+                timeline.invalidate()
+                if (track !== data) return@runOnUiThread
+                trackStatus.text = when {
+                    error != null -> "Tracking failed: $error"
+                    lost -> "Lost the target here. Drag the circle back onto it and tap Track."
+                    else -> "Tracked ${data.tracked} of ${data.frames} frames. Tap Connect."
                 }
             }
         }
     }
 
-    private fun showTracked(position: Int) {
-        val p = proxy ?: return
-        if (proxyOf != clipKey()) return
+    private fun trackSettings() {
+        AlertDialog.Builder(this).setTitle("Tracking settings")
+            .setMultiChoiceItems(arrayOf("Follow size and rotation"), booleanArrayOf(followShape)) { _, _, on -> followShape = on }
+            .setPositiveButton("Done", null).show()
+    }
+
+    private fun connect() {
+        if (track == null || tracking) return toast("Track the target first")
+        val items = arrayOf("Text", "Image from gallery", "Stabilize the video", "Lock camera on target")
+        AlertDialog.Builder(this).setTitle("Connect to track").setItems(items) { _, which ->
+            when (which) {
+                0 -> textDialog()
+                1 -> startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), 2)
+                else -> {
+                    preview.sticker = null
+                    preview.mode = if (which == 2) Track.STABILIZE else Track.LOCK
+                    preview.invalidate()
+                    trackStatus.text = "Press play to check, then Export."
+                }
+            }
+        }.show()
+    }
+
+    private fun textDialog() {
+        val box = column().apply { setPadding(px(20), px(8), px(20), 0) }
+        val input = EditText(this).apply { hint = "Your text"; isSingleLine = true }
+        box.put(input)
+        var color = Color.WHITE
+        val colors = listOf(Color.WHITE, Color.YELLOW, Theme.ACCENT, Color.RED, Color.GREEN)
+        choices(box, "Colour", listOf("White", "Yellow", "Blue", "Red", "Green"), 0) { color = colors[it] }
+        AlertDialog.Builder(this).setTitle("Text").setView(box)
+            .setPositiveButton("Connect") { _, _ -> attach(Sticker.text(input.text.toString().ifBlank { "TEXT" }, color)) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun attach(sticker: Sticker) {
+        preview.sticker = sticker
+        preview.mode = Track.STICKER
+        preview.invalidate()
+        trackStatus.text = "Connected. Press play to check, Adjust to size it, then Export."
+    }
+
+    private fun adjust() {
+        val item = preview.sticker ?: return toast("Connect text or an image first")
+        val box = column().apply { setPadding(px(20), px(12), px(20), px(8)) }
+        caption(box, "Size")
+        val isText = item.image.height == 170
+        val max = if (isText) 0.5f else 1f
+        box.put(slider(100, (item.size / max * 100).toInt()) { item.size = maxOf(0.02f, it / 100f * max); preview.invalidate() })
+        caption(box, "Height above target")
+        box.put(slider(100, (item.lift * 100).toInt() + 50) { item.lift = (it - 50) / 100f; preview.invalidate() })
+        AlertDialog.Builder(this).setTitle("Adjust").setView(box).setPositiveButton("Done", null).show()
+    }
+
+    private fun clearTrack() {
+        if (tracking) return
         stop()
-        val i = position * (p.frames.size - 1) / 1000
-        preview.index = i
-        preview.frame = p.frames[i]
+        resetPreview()
+        startTracker()
     }
 
     // ---------- rendering ----------
@@ -665,14 +796,17 @@ class MainActivity : Activity() {
 
     private fun exportTrack() {
         val uri = source ?: return
-        val track = preview.track ?: return toast("Track the clip first")
+        val data = track ?: return toast("Track the clip first")
+        if (tracking) return toast("Wait for tracking to finish")
+        val mode = preview.mode
+        val item = preview.sticker
+        if (mode == Track.STICKER && item == null) return toast("Tap Connect first")
         val from = startSec()
         val to = endSec()
-        val text = title()
         val short = shortSide
         val r = TrackRenderer(this).also { renderer = it }
         val out = File(cacheDir, "export.mp4")
-        job(out, { report -> r.render(uri, from, to, short, track, text, out, report) }, { r.cancelled }, true) {}
+        job(out, { report -> r.render(uri, from, to, short, data, mode, item, out, report) }, { r.cancelled }, true) {}
     }
 
     private fun job(out: File, work: ((Int) -> Unit) -> Unit, cancelled: () -> Boolean, save: Boolean, done: () -> Unit) {

@@ -179,3 +179,45 @@ class CurveThumb(context: Context, private val remap: Remap) : View(context) {
         c.drawPath(p, paint)
     }
 }
+
+/** Tracker timeline: thumbnails, a green bar over tracked frames, and a playhead. Drag to scrub. */
+@SuppressLint("ViewConstructor")
+class TimelineView(context: Context, private val scrubbed: (Int) -> Unit) : View(context) {
+    var frames: List<Bitmap> = emptyList()
+        set(v) { field = v; index = 0; invalidate() }
+    var index = 0
+        set(v) { field = v; invalidate() }
+    var tracked: (Int) -> Boolean = { false }
+    private val d = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: Canvas) {
+        if (frames.isEmpty()) return
+        val bar = 14 * d
+        val slots = 8
+        val w = width.toFloat() / slots
+        for (n in 0 until slots) {
+            val b = frames[n * (frames.size - 1) / (slots - 1)]
+            c.drawBitmap(b, null, RectF(n * w, bar, (n + 1) * w, height.toFloat()), paint)
+        }
+        paint.color = Theme.CARD
+        c.drawRect(0f, 0f, width.toFloat(), bar, paint)
+        paint.color = Color.rgb(46, 160, 110)
+        val step = width.toFloat() / frames.size
+        for (n in frames.indices) if (tracked(n)) c.drawRect(n * step, 0f, (n + 1) * step + 1, bar, paint)
+        paint.color = Color.WHITE
+        val x = (index + 0.5f) * step
+        c.drawRect(x - d, 0f, x + d, height.toFloat(), paint)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (frames.isEmpty()) return false
+        if (e.action == MotionEvent.ACTION_DOWN) parent.requestDisallowInterceptTouchEvent(true)
+        if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
+            index = (e.x / width * frames.size).toInt().coerceIn(0, frames.size - 1)
+            scrubbed(index)
+        }
+        return true
+    }
+}

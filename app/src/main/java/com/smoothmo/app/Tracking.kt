@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
 import org.opencv.android.Utils
@@ -20,7 +19,6 @@ import org.opencv.core.MatOfFloat
 import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
-import org.opencv.core.Rect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
@@ -33,7 +31,7 @@ import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.sin
 
-/** 2D movement since the first frame: x' = a*x - b*y + tx, y' = b*x + a*y + ty. */
+/** 2D movement from the reference frame: x' = a*x - b*y + tx, y' = b*x + a*y + ty. */
 class Move(val a: Double, val b: Double, val tx: Double, val ty: Double) {
     fun x(px: Double, py: Double) = a * px - b * py + tx
     fun y(px: Double, py: Double) = b * px + a * py + ty
@@ -44,6 +42,7 @@ class Move(val a: Double, val b: Double, val tx: Double, val ty: Double) {
         val ib = -b / d
         return Move(ia, ib, -(ia * tx - ib * ty), -(ib * tx + ia * ty))
     }
+    fun shifted(dx: Double, dy: Double) = Move(a, b, tx + dx, ty + dy)
     fun scaled(k: Double) = Move(a, b, tx * k, ty * k)
     fun matrix() = Matrix().apply {
         setValues(floatArrayOf(a.toFloat(), -b.toFloat(), tx.toFloat(), b.toFloat(), a.toFloat(), ty.toFloat(), 0f, 0f, 1f))
@@ -53,166 +52,207 @@ class Move(val a: Double, val b: Double, val tx: Double, val ty: Double) {
     companion object { val STILL = Move(1.0, 0.0, 0.0, 0.0) }
 }
 
-/** Text to attach: size is a fraction of the frame's short side. */
-class Title(val text: String, val size: Float, val color: Int)
+/** Something connected to the track. size and lift are fractions of the frame's short side. */
+class Sticker(val image: Bitmap, var size: Float = 0.3f, var lift: Float = 0f) {
+    companion object {
+        fun text(words: String, color: Int): Sticker {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 120f
+                typeface = Typeface.DEFAULT_BOLD
+                strokeWidth = 14f
+            }
+            val w = (paint.measureText(words) + 40).toInt().coerceIn(1, 4000)
+            val image = Bitmap.createBitmap(w, 170, Bitmap.Config.ARGB_8888)
+            val c = Canvas(image)
+            paint.style = Paint.Style.STROKE
+            paint.color = Color.BLACK
+            c.drawText(words, 20f, 125f, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = color
+            c.drawText(words, 20f, 125f, paint)
+            // text size means the height of the letters, so long text grows wider
+            return Sticker(image, 0.14f)
+        }
+    }
+}
 
-/** Result of tracking: movement per frame, and where the target is in each. */
-class Track(
-    val mode: Int, val moves: List<Move>, val centre: PointF, val width: Int, val height: Int,
-    val lostFrames: Int,
-) {
-    fun point(i: Int) = PointF(
-        moves[i].x(centre.x.toDouble(), centre.y.toDouble()).toFloat(),
-        moves[i].y(centre.x.toDouble(), centre.y.toDouble()).toFloat()
-    )
+/** The tracking data: where the target is in every frame, and the movement since it was placed. */
+class Track(val frames: Int, val width: Int, val height: Int, val centre: PointF, var radius: Float) {
+    val moves = arrayOfNulls<Move>(frames)
+    val tracked get() = moves.count { it != null }
 
-    private val smooth by lazy {
-        val angle = moves.map { atan2(it.b, it.a) }
-        val scale = moves.map { ln(hypot(it.a, it.b)) }
-        moves.indices.map { i ->
-            val range = maxOf(0, i - 15)..minOf(moves.size - 1, i + 15)
+    fun point(i: Int): PointF {
+        val m = near(i)
+        return PointF(m.x(centre.x.toDouble(), centre.y.toDouble()).toFloat(), m.y(centre.x.toDouble(), centre.y.toDouble()).toFloat())
+    }
+
+    /** The movement at frame i, or at the closest tracked frame. */
+    fun near(i: Int): Move {
+        moves[i]?.let { return it }
+        for (step in 1 until frames) {
+            moves.getOrNull(i - step)?.let { return it }
+            moves.getOrNull(i + step)?.let { return it }
+        }
+        return Move.STILL
+    }
+
+    /** Put the target by hand at frame i. */
+    fun place(i: Int, at: PointF) {
+        val p = point(i)
+        moves[i] = near(i).shifted((at.x - p.x).toDouble(), (at.y - p.y).toDouble())
+    }
+
+    private var smoothed: List<Move>? = null
+
+    fun changed() { smoothed = null }
+
+    private fun smooth(): List<Move> = smoothed ?: run {
+        val all = (0 until frames).map { near(it) }
+        val angle = all.map { atan2(it.b, it.a) }
+        val scale = all.map { ln(hypot(it.a, it.b)) }
+        all.indices.map { i ->
+            val range = maxOf(0, i - 15)..minOf(frames - 1, i + 15)
             val s = exp(range.map { scale[it] }.average())
             val t = range.map { angle[it] }.average()
-            Move(s * cos(t), s * sin(t), range.map { moves[it].tx }.average(), range.map { moves[it].ty }.average())
-        }
+            Move(s * cos(t), s * sin(t), range.map { all[it].tx }.average(), range.map { all[it].ty }.average())
+        }.also { smoothed = it }
     }
 
     /** Picture correction for stabilize and lock, in tracking-size pixels. */
-    fun correction(i: Int): Move {
+    fun correction(i: Int, mode: Int): Move {
         val zoom = if (mode == STABILIZE) 1.08 else 1.2
-        val c = if (mode == STABILIZE) smooth[i] after moves[i].inverse() else {
+        val c = if (mode == STABILIZE) smooth()[i] after near(i).inverse() else {
             val p = point(i)
             Move(1.0, 0.0, (centre.x - p.x).toDouble(), (centre.y - p.y).toDouble())
         }
         return Move(zoom, 0.0, width / 2.0 * (1 - zoom), height / 2.0 * (1 - zoom)) after c
     }
 
+    /** Where the sticker goes on frame i of a picture k times the tracking size. */
+    fun stickerMatrix(i: Int, sticker: Sticker, k: Float): Matrix {
+        val side = minOf(width, height).toFloat()
+        // images are sized by width, text by height
+        val scale = if (sticker.image.height == 170) side * sticker.size / 170 else side * sticker.size / sticker.image.width
+        return Matrix().apply {
+            postTranslate(-sticker.image.width / 2f, -sticker.image.height / 2f)
+            postScale(scale, scale)
+            postTranslate(centre.x, centre.y - side * sticker.lift)
+            postConcat(near(i).matrix())
+            postScale(k, k)
+        }
+    }
+
     companion object {
-        const val TEXT = 0
+        const val STICKER = 0
         const val STABILIZE = 1
         const val LOCK = 2
-
-        /** Follows corners inside the box, checking each one forwards and backwards. */
-        fun analyse(frames: List<Bitmap>, box: RectF, mode: Int, progress: (Int) -> Unit): Track {
-            val w = frames[0].width
-            val h = frames[0].height
-            val region = if (mode == STABILIZE) RectF(0f, 0f, w.toFloat(), h.toFloat()) else box
-            val centre = PointF(region.centerX(), region.centerY())
-            var total = Move.STILL
-            var lost = 0
-            var previous = gray(frames[0])
-            var points = corners(previous, region, total)
-            val moves = arrayListOf(total)
-            for (i in 1 until frames.size) {
-                val current = gray(frames[i])
-                if (points.rows() < 12) {
-                    points.release()
-                    points = corners(previous, region, total)
-                }
-                val (step, kept) = measure(previous, current, points)
-                if (step == null) lost++ else total = step after total
-                moves.add(total)
-                points.release()
-                points = kept
-                previous.release()
-                previous = current
-                progress(i * 100 / (frames.size - 1))
-            }
-            previous.release()
-            points.release()
-            return Track(mode, moves, centre, w, h, lost)
-        }
-
-        private fun gray(b: Bitmap): Mat {
-            val rgba = Mat()
-            val out = Mat()
-            Utils.bitmapToMat(b, rgba)
-            Imgproc.cvtColor(rgba, out, Imgproc.COLOR_RGBA2GRAY)
-            rgba.release()
-            return out
-        }
-
-        private fun corners(image: Mat, region: RectF, move: Move): MatOfPoint2f {
-            val cx = move.x(region.centerX().toDouble(), region.centerY().toDouble())
-            val cy = move.y(region.centerX().toDouble(), region.centerY().toDouble())
-            val s = hypot(move.a, move.b)
-            val x0 = (cx - region.width() * s / 2).toInt().coerceIn(0, image.cols() - 1)
-            val y0 = (cy - region.height() * s / 2).toInt().coerceIn(0, image.rows() - 1)
-            val x1 = (cx + region.width() * s / 2).toInt().coerceIn(x0 + 1, image.cols())
-            val y1 = (cy + region.height() * s / 2).toInt().coerceIn(y0 + 1, image.rows())
-            val mask = Mat.zeros(image.size(), CvType.CV_8UC1)
-            val inside = mask.submat(Rect(x0, y0, x1 - x0, y1 - y0))
-            inside.setTo(Scalar(255.0))
-            val found = MatOfPoint()
-            Imgproc.goodFeaturesToTrack(image, found, 150, 0.01, 4.0, mask)
-            val result = if (found.empty()) MatOfPoint2f() else MatOfPoint2f(*found.toArray())
-            found.release(); inside.release(); mask.release()
-            return result
-        }
-
-        private fun measure(a: Mat, b: Mat, from: MatOfPoint2f): Pair<Move?, MatOfPoint2f> {
-            if (from.rows() < 3) return null to MatOfPoint2f()
-            val to = MatOfPoint2f()
-            val back = MatOfPoint2f()
-            val ok = MatOfByte()
-            val okBack = MatOfByte()
-            val err = MatOfFloat()
-            Video.calcOpticalFlowPyrLK(a, b, from, to, ok, err, Size(21.0, 21.0), 3)
-            Video.calcOpticalFlowPyrLK(b, a, to, back, okBack, err, Size(21.0, 21.0), 3)
-            val p = from.toArray()
-            val q = to.toArray()
-            val r = back.toArray()
-            val s0 = ok.toArray()
-            val s1 = okBack.toArray()
-            val good = p.indices.filter {
-                s0[it].toInt() == 1 && s1[it].toInt() == 1 && hypot(p[it].x - r[it].x, p[it].y - r[it].y) < 1.0
-            }
-            to.release(); back.release(); ok.release(); okBack.release(); err.release()
-            if (good.size < 3) return null to MatOfPoint2f()
-            val src = MatOfPoint2f(*good.map { p[it] }.toTypedArray())
-            val dst = MatOfPoint2f(*good.map { q[it] }.toTypedArray())
-            val m = Calib3d.estimateAffinePartial2D(src, dst)
-            src.release()
-            val move = if (m.empty()) null
-            else Move(m.get(0, 0)[0], m.get(1, 0)[0], m.get(0, 2)[0], m.get(1, 2)[0])
-            m.release()
-            return move to dst
-        }
-
-        /** Draws the title at the tracked place. Used for both the preview and the export. */
-        fun drawTitle(canvas: Canvas, title: Title, at: PointF, shortSide: Int, move: Move, outline: Boolean, fill: Boolean) {
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = shortSide * title.size
-                typeface = Typeface.DEFAULT_BOLD
-                textAlign = Paint.Align.CENTER
-            }
-            canvas.save()
-            canvas.concat(move.matrix())
-            if (outline) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = paint.textSize / 8
-                paint.color = Color.BLACK
-                canvas.drawText(title.text, at.x, at.y, paint)
-            }
-            if (fill) {
-                paint.style = Paint.Style.FILL
-                paint.color = title.color
-                canvas.drawText(title.text, at.x, at.y, paint)
-            }
-            canvas.restore()
-        }
     }
 }
 
-/** Applies a finished track to the clip at export size. */
+/** Follows the corners inside the circle, one frame at a time, checking each forwards and backwards. */
+class Tracker(private val track: Track, private val followShape: Boolean) {
+    private var previous: Mat? = null
+    private var points = MatOfPoint2f()
+
+    /** The points being followed, for drawing. */
+    var dots: List<PointF> = emptyList()
+        private set
+
+    fun begin(frame: Bitmap, at: Int) {
+        track.moves[at] = track.near(at)
+        previous = gray(frame)
+        points = corners(previous!!, at)
+    }
+
+    /** Track from frame `from` to the next one. Returns false when the target is lost. */
+    fun step(frame: Bitmap, from: Int, to: Int): Boolean {
+        val prev = previous ?: return false
+        val current = gray(frame)
+        if (points.rows() < 10) {
+            points.release()
+            points = corners(prev, from)
+        }
+        val (move, kept) = measure(prev, current, points)
+        points.release()
+        points = kept
+        prev.release()
+        previous = current
+        if (move == null) return false
+        val before = track.moves[from]!!
+        track.moves[to] = if (followShape) move after before else {
+            val p = track.point(from)
+            before.shifted(move.x(p.x.toDouble(), p.y.toDouble()) - p.x, move.y(p.x.toDouble(), p.y.toDouble()) - p.y)
+        }
+        track.changed()
+        dots = kept.toArray().map { PointF(it.x.toFloat(), it.y.toFloat()) }
+        return true
+    }
+
+    fun end() {
+        previous?.release()
+        previous = null
+        points.release()
+    }
+
+    private fun gray(b: Bitmap): Mat {
+        val rgba = Mat()
+        val out = Mat()
+        Utils.bitmapToMat(b, rgba)
+        Imgproc.cvtColor(rgba, out, Imgproc.COLOR_RGBA2GRAY)
+        rgba.release()
+        return out
+    }
+
+    private fun corners(image: Mat, i: Int): MatOfPoint2f {
+        val p = track.point(i)
+        val m = track.near(i)
+        val mask = Mat.zeros(image.size(), CvType.CV_8UC1)
+        Imgproc.circle(mask, Point(p.x.toDouble(), p.y.toDouble()), (track.radius * hypot(m.a, m.b)).toInt(), Scalar(255.0), -1)
+        val found = MatOfPoint()
+        Imgproc.goodFeaturesToTrack(image, found, 120, 0.005, 3.0, mask)
+        val result = if (found.empty()) MatOfPoint2f() else MatOfPoint2f(*found.toArray())
+        found.release(); mask.release()
+        return result
+    }
+
+    private fun measure(a: Mat, b: Mat, from: MatOfPoint2f): Pair<Move?, MatOfPoint2f> {
+        if (from.rows() < 3) return null to MatOfPoint2f()
+        val to = MatOfPoint2f()
+        val back = MatOfPoint2f()
+        val ok = MatOfByte()
+        val okBack = MatOfByte()
+        val err = MatOfFloat()
+        Video.calcOpticalFlowPyrLK(a, b, from, to, ok, err, Size(21.0, 21.0), 3)
+        Video.calcOpticalFlowPyrLK(b, a, to, back, okBack, err, Size(21.0, 21.0), 3)
+        val p = from.toArray()
+        val q = to.toArray()
+        val r = back.toArray()
+        val s0 = ok.toArray()
+        val s1 = okBack.toArray()
+        val good = p.indices.filter {
+            s0[it].toInt() == 1 && s1[it].toInt() == 1 && hypot(p[it].x - r[it].x, p[it].y - r[it].y) < 1.0
+        }
+        to.release(); back.release(); ok.release(); okBack.release(); err.release()
+        if (good.size < 3) return null to MatOfPoint2f()
+        val src = MatOfPoint2f(*good.map { p[it] }.toTypedArray())
+        val dst = MatOfPoint2f(*good.map { q[it] }.toTypedArray())
+        val m = Calib3d.estimateAffinePartial2D(src, dst)
+        src.release()
+        val move = if (m.empty()) null else Move(m.get(0, 0)[0], m.get(1, 0)[0], m.get(0, 2)[0], m.get(1, 2)[0])
+        m.release()
+        return move to dst
+    }
+}
+
+/** Applies a track to the clip at export size. */
 class TrackRenderer(private val context: Context) {
     @Volatile var cancelled = false
 
     fun render(
-        uri: Uri, start: Double, end: Double, shortSide: Int, track: Track, title: Title,
+        uri: Uri, start: Double, end: Double, shortSide: Int, track: Track, mode: Int, sticker: Sticker?,
         out: File, progress: (Int) -> Unit,
     ) {
-        val count = track.moves.size
+        val count = track.frames
         val fps = (count - 1) / maxOf(0.1, end - start)
         var writer: Writer? = null
         var i = 0
@@ -223,10 +263,10 @@ class TrackRenderer(private val context: Context) {
                 val enc = writer ?: Writer(out, w, h, Math.round(fps).toInt().coerceIn(15, 60), 0).also { writer = it }
                 val n = minOf(i, count - 1)
                 val k = w.toDouble() / track.width
-                val result = if (track.mode == Track.TEXT) {
-                    stamp(f, track, n, k, title)
+                val result = if (mode == Track.STICKER) {
+                    if (sticker != null && track.moves[n] != null) stamp(f, sticker, track.stickerMatrix(n, sticker, k.toFloat()))
                     f
-                } else warp(f, track.correction(n).scaled(k))
+                } else warp(f, track.correction(n, mode).scaled(k))
                 enc.write(result, i)
                 if (result !== f) result.release()
                 f.release()
@@ -240,44 +280,47 @@ class TrackRenderer(private val context: Context) {
         }
     }
 
-    private fun stamp(f: Frame, track: Track, n: Int, k: Double, title: Title) {
+    /**
+     * Draws the sticker over black and converts that to YUV. Because the conversion is linear,
+     * result = sticker + (1 - alpha) * (frame - black).
+     */
+    private fun stamp(f: Frame, sticker: Sticker, place: Matrix) {
         val w = f.y.cols()
         val h = f.y.rows()
-        val at = PointF((track.centre.x * k).toFloat(), (track.centre.y * k).toFloat())
-        val move = track.moves[n].scaled(k)
-        for (fill in listOf(false, true)) {
-            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            Track.drawTitle(Canvas(bitmap), title, at, minOf(w, h), move, !fill, fill)
-            val rgba = Mat()
-            Utils.bitmapToMat(bitmap, rgba)
-            bitmap.recycle()
-            val alpha = Mat()
-            Core.extractChannel(rgba, alpha, 3)
-            val small = Mat()
-            Imgproc.resize(alpha, small, f.u.size())
-            val c = if (fill) title.color else Color.BLACK
-            val r = Color.red(c)
-            val g = Color.green(c)
-            val b = Color.blue(c)
-            solid(f.y, 16 + 0.257 * r + 0.504 * g + 0.098 * b, alpha)
-            solid(f.u, 128 - 0.148 * r - 0.291 * g + 0.439 * b, small)
-            solid(f.v, 128 + 0.439 * r - 0.368 * g - 0.071 * b, small)
-            rgba.release(); alpha.release(); small.release()
-        }
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawBitmap(sticker.image, place, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        val rgba = Mat()
+        Utils.bitmapToMat(bitmap, rgba)
+        bitmap.recycle()
+        val alpha = Mat()
+        Core.extractChannel(rgba, alpha, 3)
+        val rgb = Mat()
+        Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+        val yuv = Mat()
+        Imgproc.cvtColor(rgb, yuv, Imgproc.COLOR_RGB2YUV_I420)
+        val data = ByteArray(w * h * 3 / 2)
+        yuv.get(0, 0, data)
+        val small = Mat()
+        Imgproc.resize(alpha, small, f.u.size())
+        over(f.y, data, 0, 16.0, alpha)
+        over(f.u, data, w * h, 128.0, small)
+        over(f.v, data, w * h + w * h / 4, 128.0, small)
+        rgba.release(); alpha.release(); rgb.release(); yuv.release(); small.release()
     }
 
-    /** Blends one flat value into a plane through an alpha mask. */
-    private fun solid(target: Mat, value: Double, alpha: Mat) {
+    private fun over(target: Mat, data: ByteArray, offset: Int, black: Double, alpha: Mat) {
+        val top = Mat(target.rows(), target.cols(), CvType.CV_8UC1)
+        top.put(0, 0, data.copyOfRange(offset, offset + target.rows() * target.cols()))
         val a = Mat()
         val t = Mat()
-        alpha.convertTo(a, CvType.CV_32F, 1.0 / 255)
-        target.convertTo(t, CvType.CV_32F)
-        val d = Mat(t.size(), t.type(), Scalar(value))
-        Core.subtract(d, t, d)
-        Core.multiply(d, a, d)
-        Core.add(t, d, t)
+        val s = Mat()
+        alpha.convertTo(a, CvType.CV_32F, -1.0 / 255, 1.0)   // 1 - alpha
+        target.convertTo(t, CvType.CV_32F, 1.0, -black)
+        top.convertTo(s, CvType.CV_32F)
+        Core.multiply(t, a, t)
+        Core.add(t, s, t)
         t.convertTo(target, CvType.CV_8U)
-        a.release(); t.release(); d.release()
+        top.release(); a.release(); t.release(); s.release()
     }
 
     private fun warp(f: Frame, move: Move): Frame {

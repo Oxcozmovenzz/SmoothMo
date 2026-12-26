@@ -11,7 +11,10 @@ import android.view.View
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/** Keyframe strip on top, curve editor for the current segment below, easing shapes on the left. */
+/**
+ * The After Effects value graph: the whole remap at once. Across = output time, up = source time.
+ * Drag a keyframe to move it, drag its yellow handles to shape the curve, drag elsewhere to scrub.
+ */
 @SuppressLint("ViewConstructor")
 class RemapView(context: Context, private val changed: () -> Unit) : View(context) {
     var remap = Remap.PRESETS.values.first()
@@ -21,23 +24,19 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
     var selected = 1
         private set
     var clipSeconds = 1.0
+    private var copied: Float? = null
 
     private val d = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val strip = 44 * d
-    private val column = 48 * d
-    private val left get() = column + 24 * d
-    private val right get() = width - 24 * d
-    private val top get() = strip + 30 * d
-    private val bottom get() = height - 30 * d
-    private fun keyX(t: Float) = 24 * d + t * (width - 48 * d)
-    private fun gx(x: Float) = left + x * (right - left)
-    private fun gy(y: Float) = bottom - y * (bottom - top)
+    private fun gx(t: Float) = 34 * d + t * (width - 48 * d)
+    private fun gy(v: Float) = height - 18 * d - v * (height - 40 * d)
+    private fun toT(x: Float) = ((x - 34 * d) / (width - 48 * d)).coerceIn(0f, 1f)
+    private fun toV(y: Float) = (height - 18 * d - y) / (height - 40 * d)
 
-    private var mode = 0   // 1 = playhead, 2 = keyframe, 3 = first handle, 4 = second handle
+    private var mode = 0   // 1 scrub, 2 keyframe, 3 outgoing handle, 4 incoming handle
     private var downX = 0f
+    private var downY = 0f
 
-    /** Moves the playhead during playback. */
     fun follow(t: Float) {
         playhead = t
         invalidate()
@@ -55,7 +54,6 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
         val s = selected
         remap = remap.withSpeed(i, speed)
         selected = s
-        // stay at the same place inside the segment
         playhead = remap.keys[i].t + p * (remap.keys[i + 1].t - remap.keys[i].t)
         invalidate()
         changed()
@@ -77,7 +75,25 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
         changed()
     }
 
-    // edits keep the playhead and selection, unlike loading a preset
+    fun copyValue() { copied = remap.keys[selected].v }
+
+    /** Returns false when nothing has been copied. */
+    fun pasteValue(): Boolean {
+        setValue(copied ?: return false)
+        return true
+    }
+
+    /** Select all, then F9. */
+    fun easyEase() {
+        set(remap.keys.map { it.copy(ease = Ease.SOFT) })
+        changed()
+    }
+
+    fun linear() {
+        set(remap.keys.map { it.copy(ease = Ease.LINEAR) })
+        changed()
+    }
+
     private fun set(keys: List<Key>) {
         val p = playhead
         val s = selected
@@ -92,6 +108,19 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
         changed()
     }
 
+    /** Screen position of a handle: end 0 leaves keyframe i, end 1 arrives at keyframe i + 1. */
+    private fun handle(i: Int, end: Int): Pair<Float, Float> {
+        val a = remap.keys[i]
+        val b = remap.keys[i + 1]
+        val x = if (end == 0) a.ease.x1 else a.ease.x2
+        val y = if (end == 0) a.ease.y1 else a.ease.y2
+        return gx(a.t + (b.t - a.t) * x) to gy(a.v + (b.v - a.v) * y)
+    }
+
+    /** The handles on either side of the selected keyframe, as (segment, end). */
+    private fun handles() = listOf(selected to 0, selected - 1 to 1)
+        .filter { it.first >= 0 && it.first < remap.keys.size - 1 }
+
     private fun line(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, color: Int, w: Float) {
         paint.style = Paint.Style.STROKE
         paint.color = color
@@ -99,67 +128,44 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
         c.drawLine(x1, y1, x2, y2, paint)
     }
 
-    private fun dot(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
-        paint.style = Paint.Style.FILL
-        paint.color = color
-        c.drawCircle(x, y, r * d, paint)
-    }
-
-    private fun curve(c: Canvas, e: Ease, x: Float, y: Float, w: Float, h: Float, color: Int, stroke: Float) {
-        val path = Path()
-        path.moveTo(x, y)
-        path.cubicTo(x + e.x1 * w, y - e.y1 * h, x + e.x2 * w, y - e.y2 * h, x + w, y - h)
-        paint.style = Paint.Style.STROKE
-        paint.color = color
-        paint.strokeWidth = stroke * d
-        c.drawPath(path, paint)
-    }
-
     override fun onDraw(c: Canvas) {
-        c.drawColor(Color.rgb(38, 38, 38))
-        paint.style = Paint.Style.FILL
-        paint.color = Color.rgb(20, 20, 20)
-        c.drawRect(0f, 0f, width.toFloat(), strip, paint)
-        line(c, keyX(0f), strip / 2, keyX(1f), strip / 2, Color.GRAY, 1f)
-        remap.keys.forEachIndexed { i, k ->
-            c.save()
-            c.rotate(45f, keyX(k.t), strip / 2)
+        c.drawColor(Color.rgb(34, 34, 36))
+        paint.textSize = 9 * d
+        for (n in 0..4) {
+            val v = n / 4f
+            line(c, gx(0f), gy(v), gx(1f), gy(v), Color.rgb(58, 58, 62), 1f)
             paint.style = Paint.Style.FILL
-            paint.color = if (i == selected) Color.rgb(255, 193, 7) else Color.GRAY
-            val r = 7 * d
-            c.drawRect(keyX(k.t) - r, strip / 2 - r, keyX(k.t) + r, strip / 2 + r, paint)
-            c.restore()
+            paint.color = Theme.DIM
+            c.drawText("%.2f".format(v * clipSeconds), 4 * d, gy(v) + 3 * d, paint)
         }
-        line(c, keyX(playhead), 0f, keyX(playhead), strip, Color.rgb(33, 150, 243), 2f)
+        for (n in 0..8) line(c, gx(n / 8f), gy(0f), gx(n / 8f), gy(1f), Color.rgb(52, 52, 56), 1f)
 
-        Ease.ALL.forEachIndexed { i, e ->
-            val y = strip + (height - strip) * (i + 0.5f) / Ease.ALL.size
-            val on = remap.keys[remap.segment(playhead)].ease == e
-            curve(c, e, 16 * d, y + 9 * d, 20 * d, 18 * d, if (on) Color.rgb(33, 150, 243) else Color.WHITE, 2f)
+        val path = Path()
+        for (n in 0..300) {
+            val t = n / 300f
+            if (n == 0) path.moveTo(gx(t), gy(remap.valueAt(t))) else path.lineTo(gx(t), gy(remap.valueAt(t)))
         }
-
-        val i = remap.segment(playhead)
-        val a = remap.keys[i]
-        val b = remap.keys[i + 1]
-        for (n in 0..10) {
-            line(c, gx(n / 10f), top, gx(n / 10f), bottom, Color.rgb(60, 60, 60), 1f)
-            line(c, left, gy(n / 10f), right, gy(n / 10f), Color.rgb(60, 60, 60), 1f)
-        }
-        val p = ((playhead - a.t) / (b.t - a.t)).coerceIn(0f, 1f)
-        line(c, gx(p), top, gx(p), bottom, Color.rgb(33, 150, 243), 2f)
-        curve(c, a.ease, left, bottom, right - left, bottom - top, Color.WHITE, 3f)
-        val yellow = Color.rgb(255, 235, 59)
-        line(c, gx(0f), gy(0f), gx(a.ease.x1), gy(a.ease.y1), yellow, 2f)
-        line(c, gx(1f), gy(1f), gx(a.ease.x2), gy(a.ease.y2), yellow, 2f)
-        dot(c, gx(0f), gy(0f), 5f, Color.GRAY)
-        dot(c, gx(1f), gy(1f), 5f, Color.GRAY)
-        dot(c, gx(a.ease.x1), gy(a.ease.y1), 10f, Color.WHITE)
-        dot(c, gx(a.ease.x2), gy(a.ease.y2), 10f, Color.WHITE)
-        paint.style = Paint.Style.FILL
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2 * d
         paint.color = Color.WHITE
-        paint.textSize = 12 * d
-        c.drawText("(%.2f)".format(a.v * clipSeconds), left - 16 * d, gy(0f) + 20 * d, paint)
-        c.drawText("(%.2f)".format(b.v * clipSeconds), right - 28 * d, gy(1f) - 12 * d, paint)
+        c.drawPath(path, paint)
+
+        line(c, gx(playhead), 0f, gx(playhead), height.toFloat(), Color.rgb(74, 222, 128), 1.5f)
+
+        val yellow = Color.rgb(255, 235, 59)
+        for ((i, end) in handles()) {
+            val (x, y) = handle(i, end)
+            line(c, gx(remap.keys[selected].t), gy(remap.keys[selected].v), x, y, yellow, 1.5f)
+            paint.style = Paint.Style.FILL
+            paint.color = yellow
+            c.drawCircle(x, y, 6 * d, paint)
+        }
+        remap.keys.forEachIndexed { i, k ->
+            paint.style = Paint.Style.FILL
+            paint.color = if (i == selected) yellow else Color.WHITE
+            val r = 5 * d
+            c.drawRect(gx(k.t) - r, gy(k.v) - r, gx(k.t) + r, gy(k.v) + r, paint)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -170,44 +176,48 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
             MotionEvent.ACTION_DOWN -> {
                 parent.requestDisallowInterceptTouchEvent(true)
                 downX = x
-                mode = 0
-                if (y < strip) {
-                    val near = remap.keys.indices.minByOrNull { abs(keyX(remap.keys[it].t) - x) }!!
-                    if (abs(keyX(remap.keys[near].t) - x) < 20 * d) {
-                        selected = near
-                        playhead = remap.keys[near].t
-                        mode = 2
-                    } else mode = 1
-                } else if (x < column) {
-                    val n = ((y - strip) / (height - strip) * Ease.ALL.size).toInt().coerceIn(0, Ease.ALL.size - 1)
-                    val i = remap.segment(playhead)
-                    replace(i, remap.keys[i].copy(ease = Ease.ALL[n]))
+                downY = y
+                val key = remap.keys.indices.minByOrNull { hypot(gx(remap.keys[it].t) - x, gy(remap.keys[it].v) - y) }!!
+                val keyDistance = hypot(gx(remap.keys[key].t) - x, gy(remap.keys[key].v) - y)
+                val near = handles().map { it to handle(it.first, it.second) }
+                    .minByOrNull { hypot(it.second.first - x, it.second.second - y) }
+                val handleDistance = near?.let { hypot(it.second.first - x, it.second.second - y) } ?: Float.MAX_VALUE
+                if (handleDistance < 24 * d && handleDistance <= keyDistance) {
+                    mode = if (near!!.first.second == 0) 3 else 4
+                } else if (keyDistance < 22 * d) {
+                    selected = key
+                    playhead = remap.keys[key].t
+                    mode = 2
+                    changed()
                 } else {
-                    val e = remap.keys[remap.segment(playhead)].ease
-                    val one = hypot(gx(e.x1) - x, gy(e.y1) - y)
-                    val two = hypot(gx(e.x2) - x, gy(e.y2) - y)
-                    if (minOf(one, two) < 32 * d) mode = if (one <= two) 3 else 4
+                    mode = 1
+                    scrub(x)
                 }
-                if (mode == 1) scrub(x)
-                if (mode == 2) changed()
             }
             MotionEvent.ACTION_MOVE -> when (mode) {
                 1 -> scrub(x)
-                2 -> if (selected > 0 && selected < remap.keys.size - 1 && abs(x - downX) > 6 * d) {
-                    val lo = remap.keys[selected - 1].t + 0.01f
-                    val hi = remap.keys[selected + 1].t - 0.01f
-                    if (lo < hi) {
-                        val t = ((x - 24 * d) / (width - 48 * d)).coerceIn(lo, hi)
-                        playhead = t
-                        replace(selected, remap.keys[selected].copy(t = t))
+                2 -> if (abs(x - downX) > 6 * d || abs(y - downY) > 6 * d) {
+                    var t = remap.keys[selected].t
+                    if (selected > 0 && selected < remap.keys.size - 1) {
+                        val lo = remap.keys[selected - 1].t + 0.01f
+                        val hi = remap.keys[selected + 1].t - 0.01f
+                        if (lo < hi) t = toT(x).coerceIn(lo, hi)
                     }
+                    playhead = t
+                    replace(selected, remap.keys[selected].copy(t = t, v = toV(y).coerceIn(0f, 1f)))
                 }
                 3, 4 -> {
-                    val hx = ((x - left) / (right - left)).coerceIn(0f, 1f)
-                    val hy = ((bottom - y) / (bottom - top)).coerceIn(-0.15f, 1.15f)
-                    val i = remap.segment(playhead)
-                    val e = remap.keys[i].ease
-                    replace(i, remap.keys[i].copy(ease = if (mode == 3) e.copy(x1 = hx, y1 = hy) else e.copy(x2 = hx, y2 = hy)))
+                    val i = if (mode == 3) selected else selected - 1
+                    if (i >= 0 && i < remap.keys.size - 1) {
+                        val a = remap.keys[i]
+                        val b = remap.keys[i + 1]
+                        val hx = ((toT(x) - a.t) / (b.t - a.t)).coerceIn(0f, 1f)
+                        // a flat segment has no height to measure the handle against
+                        val rise = b.v - a.v
+                        val old = if (mode == 3) a.ease.y1 else a.ease.y2
+                        val hy = if (abs(rise) < 0.01f) old else ((toV(y) - a.v) / rise).coerceIn(-0.2f, 1.2f)
+                        replace(i, a.copy(ease = if (mode == 3) a.ease.copy(x1 = hx, y1 = hy) else a.ease.copy(x2 = hx, y2 = hy)))
+                    }
                 }
             }
         }
@@ -216,7 +226,7 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
     }
 
     private fun scrub(x: Float) {
-        playhead = ((x - 24 * d) / (width - 48 * d)).coerceIn(0f, 1f)
+        playhead = toT(x)
         changed()
     }
 }

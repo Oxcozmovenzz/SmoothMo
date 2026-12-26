@@ -9,9 +9,11 @@ android {
         applicationId = "com.smoothmo.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "4.0"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        versionCode = 7
+        versionName = "5.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // the emulator used for testing needs x86_64; the phone build leaves it out
+        ndk { abiFilters += if (project.hasProperty("emulator")) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -22,4 +24,7 @@ android {
 dependencies {
     implementation("org.opencv:opencv:4.10.0")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

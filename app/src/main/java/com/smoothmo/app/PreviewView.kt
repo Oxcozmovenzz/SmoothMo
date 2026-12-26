@@ -5,103 +5,146 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.hypot
 
-/** Shows one frame, with the tracking box, path and title drawn over it. */
+/** Shows one frame. In the tracker it also draws the target circle, loupe, points and sticker. */
 @SuppressLint("ViewConstructor")
 class PreviewView(context: Context) : View(context) {
     var frame: Bitmap? = null
         set(v) { field = v; invalidate() }
-    var box: RectF? = null          // in frame pixels; only set while the tracker is open
-    var boxEditable = false
+    var target = false              // draw and allow dragging the circle
+    var circle = PointF()           // where the circle is, in frame pixels
+    var radius = 40f
     var track: Track? = null
     var index = 0
-    var title: Title? = null
-    var boxMoved: () -> Unit = {}
+    var mode = Track.STICKER
+    var sticker: Sticker? = null
+    var dots: List<PointF> = emptyList()
+    var following: PointF? = null   // while tracking, keeps this frame point at the same spot on screen
+    var moved: () -> Unit = {}
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val fit = Matrix()
     private val d = resources.displayMetrics.density
-    private var resizing = false
-    private var last = PointF()
+    private var dragging = 0        // 1 circle, 2 size handle
+    private var grab = PointF()
+
+    private fun scale() = FloatArray(9).also { fit.getValues(it) }[Matrix.MSCALE_X]
 
     override fun onDraw(c: Canvas) {
         val b = frame ?: return
         fit.setRectToRect(RectF(0f, 0f, b.width.toFloat(), b.height.toFloat()),
             RectF(0f, 0f, width.toFloat(), height.toFloat()), Matrix.ScaleToFit.CENTER)
-        val scale = FloatArray(9).also { fit.getValues(it) }[Matrix.MSCALE_X]
+        following?.let { f ->
+            val now = floatArrayOf(f.x, f.y).also { fit.mapPoints(it) }
+            val home = floatArrayOf(circle.x, circle.y).also { fit.mapPoints(it) }
+            fit.postTranslate(home[0] - now[0], home[1] - now[1])
+        }
+        val s = scale()
+        val t = track
+        val i = if (t == null) 0 else index.coerceIn(0, t.frames - 1)
         c.save()
         c.concat(fit)
-        c.clipRect(0, 0, b.width, b.height)
-        val t = track
-        val i = if (t == null) 0 else index.coerceIn(0, t.moves.size - 1)
-        if (t != null && t.mode != Track.TEXT) {
+        if (following == null) c.clipRect(0, 0, b.width, b.height)
+        if (t != null && mode != Track.STICKER && following == null) {
             c.save()
-            c.concat(t.correction(i).matrix())
+            c.concat(t.correction(i, mode).matrix())
             c.drawBitmap(b, 0f, 0f, paint)
             c.restore()
-        } else {
-            c.drawBitmap(b, 0f, 0f, paint)
-            val words = title
-            if (t != null && words != null) {
-                Track.drawTitle(c, words, t.centre, minOf(b.width, b.height), t.moves[i], true, true)
-            }
+        } else c.drawBitmap(b, 0f, 0f, paint)
+
+        val item = sticker
+        if (t != null && item != null && mode == Track.STICKER && following == null && t.moves[i] != null) {
+            c.drawBitmap(item.image, t.stickerMatrix(i, item, 1f), paint)
         }
-        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * d / scale }
-        if (t != null && t.mode == Track.TEXT) {
-            line.color = Color.argb(180, 255, 235, 59)
-            var p = t.point(0)
-            for (n in 1..i) {
-                val q = t.point(n)
-                c.drawLine(p.x, p.y, q.x, q.y, line)
-                p = q
-            }
-        }
-        box?.let { r ->
-            line.color = Theme.ACCENT
-            if (t == null) {
-                c.drawRect(r, line)
-                c.drawCircle(r.centerX(), r.centerY(), 3 * d / scale, line)
-                c.drawCircle(r.right, r.bottom, 9 * d / scale, line)
-            } else if (t.mode != Track.STABILIZE && t.mode == Track.TEXT) {
-                val p = t.point(i)
-                c.drawLine(p.x - 8 * d / scale, p.y, p.x + 8 * d / scale, p.y, line)
-                c.drawLine(p.x, p.y - 8 * d / scale, p.x, p.y + 8 * d / scale, line)
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val at = if (t == null) circle else t.point(i)
+        if (target && mode == Track.STICKER || target && t == null) {
+            line.color = Color.WHITE
+            line.strokeWidth = 1.5f * d / s
+            line.pathEffect = DashPathEffect(floatArrayOf(6 * d / s, 4 * d / s), 0f)
+            c.drawCircle(at.x, at.y, radius, line)
+            line.pathEffect = null
+            line.strokeWidth = 4 * d / s
+            line.strokeCap = Paint.Cap.ROUND
+            c.drawLine(at.x - 9 * d / s, at.y + radius + 8 * d / s, at.x + 9 * d / s, at.y + radius + 8 * d / s, line)
+            paint.color = Color.rgb(74, 222, 128)
+            dots.forEach { c.drawCircle(it.x, it.y, 2 * d / s, paint) }
+            if (t != null && following == null) {
+                // green crosshair on a tracked frame
+                line.color = Color.rgb(74, 222, 128)
+                line.strokeWidth = 3 * d / s
+                val a = 4 * d / s
+                val e = 12 * d / s
+                c.drawLine(at.x - e, at.y, at.x - a, at.y, line); c.drawLine(at.x + a, at.y, at.x + e, at.y, line)
+                c.drawLine(at.x, at.y - e, at.x, at.y - a, line); c.drawLine(at.x, at.y + a, at.x, at.y + e, line)
             }
         }
         c.restore()
+        if (dragging == 1) loupe(c, b, at)
+    }
+
+    /** Magnified view of what is under your finger. */
+    private fun loupe(c: Canvas, b: Bitmap, at: PointF) {
+        val r = 46 * d
+        val cx = width - r - 8 * d
+        val cy = r + 8 * d
+        c.save()
+        c.clipPath(Path().apply { addCircle(cx, cy, r, Path.Direction.CW) })
+        c.drawColor(Color.BLACK)
+        val zoom = scale() * 3
+        c.translate(cx - at.x * zoom, cy - at.y * zoom)
+        c.scale(zoom, zoom)
+        c.drawBitmap(b, 0f, 0f, paint)
+        c.restore()
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.WHITE; strokeWidth = 2 * d }
+        c.drawCircle(cx, cy, r, ring)
+        c.drawCircle(cx, cy, 1.5f * d, ring)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val r = box ?: return false
-        val b = frame ?: return false
-        if (!boxEditable) return false
+        val b = frame
+        if (!target || b == null || following != null) return super.onTouchEvent(e)
         val inverse = Matrix().also { fit.invert(it) }
         val p = floatArrayOf(e.x, e.y).also { inverse.mapPoints(it) }
-        val scale = FloatArray(9).also { fit.getValues(it) }[Matrix.MSCALE_X]
+        val s = scale()
+        val t = track
+        val at = t?.point(index.coerceIn(0, t.frames - 1)) ?: circle
         when (e.action) {
             MotionEvent.ACTION_DOWN -> {
-                resizing = Math.hypot((p[0] - r.right).toDouble(), (p[1] - r.bottom).toDouble()) < 28 * d / scale
-                if (!resizing) r.offsetTo(p[0] - r.width() / 2, p[1] - r.height() / 2)
-                last = PointF(p[0], p[1])
+                parent.requestDisallowInterceptTouchEvent(true)
+                val onHandle = hypot(p[0] - at.x, p[1] - (at.y + radius + 8 * d / s)) < 18 * d / s
+                dragging = if (onHandle) 2 else 1
+                // grab the circle where you touch it, or jump to the finger
+                grab = if (hypot(p[0] - at.x, p[1] - at.y) < radius) PointF(at.x - p[0], at.y - p[1]) else PointF()
             }
             MotionEvent.ACTION_MOVE -> {
-                if (resizing) {
-                    r.right = (r.right + p[0] - last.x).coerceIn(r.left + 24, b.width.toFloat())
-                    r.bottom = (r.bottom + p[1] - last.y).coerceIn(r.top + 24, b.height.toFloat())
-                } else r.offset(p[0] - last.x, p[1] - last.y)
-                last = PointF(p[0], p[1])
+                if (dragging == 2) {
+                    radius = (p[1] - at.y - 8 * d / s).coerceIn(10f, minOf(b.width, b.height) / 2f)
+                    t?.radius = radius
+                } else if (dragging == 1) {
+                    val to = PointF((p[0] + grab.x).coerceIn(0f, b.width.toFloat()), (p[1] + grab.y).coerceIn(0f, b.height.toFloat()))
+                    if (t == null) circle = to else {
+                        t.place(index.coerceIn(0, t.frames - 1), to)
+                        t.changed()
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = 0
+                moved()
             }
         }
-        r.offset(-minOf(0f, r.left) - maxOf(0f, r.right - b.width), -minOf(0f, r.top) - maxOf(0f, r.bottom - b.height))
         invalidate()
-        boxMoved()
         return true
     }
 }

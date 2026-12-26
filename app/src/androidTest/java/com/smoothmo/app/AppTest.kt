@@ -1,0 +1,128 @@
+package com.smoothmo.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PointF
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.opencv.android.OpenCVLoader
+import org.opencv.core.CvType
+import org.opencv.core.Mat
+import org.opencv.core.Scalar
+import java.io.File
+import java.util.Random
+
+@RunWith(AndroidJUnit4::class)
+class AppTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+
+    @Before fun openCv() { assertTrue(OpenCVLoader.initLocal()) }
+
+    /** A textured square moving 4 px right per frame over a plain background. */
+    private fun picture(i: Int, w: Int = 640, h: Int = 360): Bitmap {
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(Color.rgb(40, 40, 60))
+        val r = Random(7)
+        val p = Paint()
+        repeat(120) {
+            p.color = Color.rgb(r.nextInt(256), r.nextInt(256), r.nextInt(256))
+            val x = 200f + i * 4 + r.nextInt(90)
+            val y = 130f + r.nextInt(90)
+            c.drawRect(x, y, x + 10, y + 10, p)
+        }
+        return b
+    }
+
+    private fun video(): File {
+        val file = File(context.cacheDir, "test.mp4")
+        val writer = Writer(file, 640, 360, 30, 0)
+        for (i in 0 until 30) {
+            val y = Mat(360, 640, CvType.CV_8UC1, Scalar(50.0))
+            y.submat(100, 260, 100 + i * 6, 220 + i * 6).setTo(Scalar(220.0))
+            val grey = Mat(180, 320, CvType.CV_8UC1, Scalar(128.0))
+            writer.write(Frame(y, grey, grey.clone()), i)
+        }
+        writer.finish()
+        writer.release()
+        return file
+    }
+
+    private fun duration(f: File): Double {
+        val r = MediaMetadataRetriever()
+        r.setDataSource(f.path)
+        val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()
+        r.release()
+        return ms / 1000.0
+    }
+
+    private fun render(remap: Remap, vectors: Int, interp: Int, name: String): File {
+        val out = File(context.cacheDir, name)
+        val options = Options(remap, remap.length * 1.0, 0.0, 1.0, 30, 360, 0.0, vectors, interp, 70, false)
+        VideoProcessor(context).process(Uri.fromFile(video()), options, out) {}
+        return out
+    }
+
+    @Test fun trackerFollowsAMovingTarget() {
+        val frames = (0 until 20).map { picture(it) }
+        val track = Track(20, 640, 360, PointF(250f, 180f), 50f)
+        track.moves[0] = Move.STILL
+        val tracker = Tracker(track, true)
+        tracker.begin(frames[0], 0)
+        for (i in 1 until 20) assertTrue("lost at $i", tracker.step(frames[i], i - 1, i))
+        tracker.end()
+        assertEquals(250f + 19 * 4, track.point(19).x, 4f)
+        assertEquals(180f, track.point(19).y, 4f)
+    }
+
+    @Test fun twixtorMakesLongerVideo() {
+        val line = Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 4f)
+        assertEquals(4.0, duration(render(line, 3, FlowInterpolator.MOTION, "twix.mp4")), 0.2)
+    }
+
+    @Test fun timeRemapRenders() {
+        val out = render(Remap.PRESETS["Microwave"]!!, 0, FlowInterpolator.NEAREST, "remap.mp4")
+        assertEquals(4.0, duration(out), 0.2)
+    }
+
+    @Test fun textExportsOnTheTrack() {
+        val source = video()
+        var count = 0
+        readUpright(context, Uri.fromFile(source), 0.0, 2.0, 360, { false }) { count++; it.release(); true }
+        val track = Track(count, 640, 360, PointF(160f, 180f), 40f)
+        for (i in 0 until count) track.moves[i] = Move(1.0, 0.0, i * 6.0, 0.0)
+        val out = File(context.cacheDir, "text.mp4")
+        TrackRenderer(context).render(Uri.fromFile(source), 0.0, 2.0, 360, track, Track.STICKER,
+            Sticker.text("HELLO", Color.YELLOW), out) {}
+        assertTrue(duration(out) > 0.7)
+    }
+
+    private fun shot(name: String) {
+        Thread.sleep(2500)
+        instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$name.png").close()
+        Thread.sleep(1000)
+    }
+
+    @Test fun everyScreenOpens() {
+        val file = video()
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            shot("1_home")
+            s.onActivity { it.open(1); it.load(Uri.fromFile(file)) }
+            shot("2_remap")
+            s.onActivity { it.open(0) }
+            shot("3_twixtor")
+            s.onActivity { it.open(2) }
+            shot("4_tracking")
+        }
+    }
+}

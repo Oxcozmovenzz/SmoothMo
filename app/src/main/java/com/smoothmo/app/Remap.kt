@@ -114,7 +114,10 @@ data class Remap(val keys: List<Key>, val length: Float) {
 
         // CapCut's six curve names, rebuilt from their described speed patterns
         val PRESETS: LinkedHashMap<String, Remap> = linkedMapOf(
-            "Microwave" to Remap(listOf(Key(0f, 0f), Key(0.5f, 1f), Key(1f, 0f)), 4f),
+            // traced from an After Effects tutorial: fast launch, round top, fast return
+            "Microwave" to Remap(listOf(
+                Key(0f, 0f, Ease(0f, 0.75f, 0.67f, 1f)), Key(0.5f, 1f, Ease(0.33f, 0f, 0.95f, 0.25f)), Key(1f, 0f)), 4f),
+            "Start and end" to Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 1f),
             "Montage" to fromSpeeds(0f to 0.6f, 0.2f to 3f, 0.4f to 0.4f, 0.6f to 3f, 0.8f to 0.4f, 1f to 1.5f),
             "Hero" to fromSpeeds(0f to 1.5f, 0.3f to 3f, 0.5f to 0.25f, 0.7f to 3f, 1f to 1.5f),
             "Bullet" to fromSpeeds(0f to 4f, 0.35f to 4f, 0.45f to 0.15f, 0.55f to 0.15f, 0.65f to 4f, 1f to 4f),
