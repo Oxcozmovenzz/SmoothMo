@@ -13,14 +13,22 @@ class Frame(val y: Mat, val u: Mat, val v: Mat, var time: Double = 0.0) {
     fun release() { y.release(); u.release(); v.release() }
 }
 
-/** Builds in-between frames with DIS optical flow. */
-class FlowInterpolator(private val w: Int, private val h: Int, sensitivity: Int, private val mode: Int) {
-    private val threshold = 12.0 + sensitivity * 0.4
-    private val dis = DISOpticalFlow.create(DISOpticalFlow.PRESET_MEDIUM).apply {
-        setFinestScale(1)
-        setVariationalRefinementIterations(10)
+/**
+ * Twixtor-style settings.
+ * vectors: 0 none, 1 sloppy, 2 medium, 3 best. interp: NEAREST, BLEND or MOTION.
+ * sensitivity: how far pixels are allowed to move (100 = no limit).
+ */
+class FlowInterpolator(
+    private val w: Int, private val h: Int, private val vectors: Int, private val interp: Int,
+    private val sensitivity: Int, private val prep: Boolean,
+) {
+    private val dis = DISOpticalFlow.create(
+        if (vectors <= 1) DISOpticalFlow.PRESET_FAST else DISOpticalFlow.PRESET_MEDIUM
+    ).apply {
+        if (vectors == 3) { setFinestScale(1); setVariationalRefinementIterations(10) }
     }
-    private val scale = minOf(1.0, 540.0 / minOf(w, h))
+    private val flowSide = when (vectors) { 1 -> 270.0; 2 -> 405.0; else -> 540.0 }
+    private val scale = minOf(1.0, flowSide / minOf(w, h))
     private val small = Size((w * scale).toInt().toDouble(), (h * scale).toInt().toDouble())
     private val s0 = Mat()
     private val s1 = Mat()
@@ -52,9 +60,22 @@ class FlowInterpolator(private val w: Int, private val h: Int, sensitivity: Int,
         Core.absdiff(s0, s1, diff)
         cut = Core.mean(diff).`val`[0] > 45.0   // scene cut: never warp across it
         diff.release()
-        if (cut || mode == BLEND) return
+        if (cut || vectors == 0) return
+        if (prep) {
+            // contrast and edge enhance, for tracking only
+            val clahe = Imgproc.createCLAHE(3.0, Size(8.0, 8.0))
+            clahe.apply(s0, s0)
+            clahe.apply(s1, s1)
+        }
         dis.calc(s0, s1, f01)
         dis.calc(s1, s0, f10)
+        if (sensitivity < 100) {
+            val max = sensitivity / 100.0 * minOf(small.width, small.height) / 4
+            for (f in listOf(f01, f10)) {
+                Core.min(f, Scalar(max, max), f)
+                Core.max(f, Scalar(-max, -max), f)
+            }
+        }
         upscale(f01, full01, w, h)
         upscale(f10, full10, w, h)
         upscale(f01, half01, w / 2, h / 2)
@@ -67,9 +88,11 @@ class FlowInterpolator(private val w: Int, private val h: Int, sensitivity: Int,
     }
 
     fun render(a: Frame, b: Frame, t: Double, out: Frame) {
-        if (t < 0.02 || (cut && t < 0.5)) return copy(a, out)
-        if (t > 0.98 || cut) return copy(b, out)
-        if (mode == BLEND) {
+        val nearest = if (t < 0.5) a else b
+        if (t < 0.02) return copy(a, out)
+        if (t > 0.98 || cut) return copy(if (cut) nearest else b, out)
+        if (vectors == 0) {
+            if (interp == NEAREST) return copy(nearest, out)
             Core.addWeighted(a.y, 1 - t, b.y, t, 0.0, out.y)
             Core.addWeighted(a.u, 1 - t, b.u, t, 0.0, out.u)
             Core.addWeighted(a.v, 1 - t, b.v, t, 0.0, out.v)
@@ -95,11 +118,12 @@ class FlowInterpolator(private val w: Int, private val h: Int, sensitivity: Int,
         Core.addWeighted(grid, 1.0, ba, -(1 - t), 0.0, map)
         Imgproc.remap(b, w1, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
         val near = if (t < 0.5) w0 else w1
-        if (mode == SHARP) { near.copyTo(out); return }
+        if (interp == NEAREST) { near.copyTo(out); return }
         Core.addWeighted(w0, 1 - t, w1, t, 0.0, out)
-        // where the warps disagree (hidden areas), fade to the nearer one; a soft edge avoids speckles
+        if (interp == BLEND) return
+        // motion weighted blend: where the warps disagree (hidden areas), fade to the nearer one; a soft edge avoids speckles
         Core.absdiff(w0, w1, mask)
-        Imgproc.threshold(mask, mask, threshold, 255.0, Imgproc.THRESH_BINARY)
+        Imgproc.threshold(mask, mask, 36.0, 255.0, Imgproc.THRESH_BINARY)
         Imgproc.blur(mask, mask, Size(9.0, 9.0))
         mask.convertTo(alpha, CvType.CV_32F, 1.0 / 255)
         out.convertTo(base, CvType.CV_32F)
@@ -120,8 +144,8 @@ class FlowInterpolator(private val w: Int, private val h: Int, sensitivity: Int,
     }
 
     companion object {
-        const val SMART = 0
-        const val SHARP = 1
-        const val BLEND = 2
+        const val NEAREST = 0
+        const val BLEND = 1
+        const val MOTION = 2
     }
 }

@@ -37,6 +37,12 @@ class RemapView(context: Context, private val changed: () -> Unit) : View(contex
     private var mode = 0   // 1 = playhead, 2 = keyframe, 3 = first handle, 4 = second handle
     private var downX = 0f
 
+    /** Moves the playhead during playback. */
+    fun follow(t: Float) {
+        playhead = t
+        invalidate()
+    }
+
     fun setValue(v: Float) {
         replace(selected, remap.keys[selected].copy(v = v))
         playhead = remap.keys[selected].t

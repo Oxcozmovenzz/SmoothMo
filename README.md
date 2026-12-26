@@ -1,11 +1,11 @@
 # SmoothMo
 A slow-motion and time-remap tool for video editors (Android 10+). Not a full editor.
 
-- Time Remap curve editor: keyframes, bezier handles, easing shapes
-- Hold-and-drag speed and source-frame fields
-- Presets: Microwave, Montage, Hero, Bullet, Jump Cut, Flash In/Out, Smooth 75/50/25/10%, Reverse, plus your own
-- Optical-flow time interpolation (on-device, offline)
-- Camera tracking (2D): stick text to the scene, stabilize, lock onto a point
+Three separate tools:
+
+- **Twixtor:** speed %, input frame rate, motion vectors, frame interp, image prep, motion sensitivity (OpenCV optical flow, not the RE:Vision plugin)
+- **Time Remap:** value graph with keyframes and handles, instant playback, frame blending on or off, no optical flow
+- **Tracking (2D):** box a target, track, check the path, then add text, stabilize or lock on
 - Output has no sound
 
 **Install:** open Releases, download `SmoothMo.apk`.

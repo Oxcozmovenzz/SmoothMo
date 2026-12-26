@@ -23,10 +23,11 @@ class Options(
     val endSec: Double,
     val fps: Int,
     val shortSide: Int,
-    val motionBlur: Boolean,
     val inputFps: Double,      // 0 = use the file's timestamps
+    val vectors: Int,
+    val interp: Int,
     val sensitivity: Int,
-    val blendMode: Int,
+    val imagePrep: Boolean,
 )
 
 /** Streams the clip: cache the frames, interpolate, encode. */
@@ -83,47 +84,26 @@ class VideoProcessor(private val context: Context) {
             check(frames.size >= 2) { "The selected part has no movement or is too short" }
 
             // pass 2: render the time map
-            val flow = FlowInterpolator(w, h, o.sensitivity, o.blendMode).also { interp = it }
+            val flow = FlowInterpolator(w, h, o.vectors, o.interp, o.sensitivity, o.imagePrep).also { interp = it }
             val enc = Writer(out, w, h, o.fps, rotation).also { writer = it }
             val length = minOf(o.endSec - o.startSec, frames.time(frames.size - 1))
             val times = o.remap.timeMap(length, o.outSeconds, o.fps)
             val frame = blank(w, h)
-            val sample = blank(w, h)
             var pair = -1
 
             for ((i, s) in times.withIndex()) {
                 if (cancelled) break
                 val n = frames.indexBefore(s)
-                val span = (frames.time(n + 1) - frames.time(n)).coerceAtLeast(1e-6)
-                val step = kotlin.math.abs(times[minOf(i + 1, times.size - 1)] - s).coerceAtMost(length / 3)
-
-                if (o.motionBlur && step > span) {
-                    // very fast section: smear the real frames passed during the shutter
-                    for (k in 0 until 5) {
-                        val at = (s + (k - 2) * step / 8).coerceIn(0.0, length)
-                        val f = frames.get(frames.indexBefore(at))
-                        if (k == 0) flow.copy(f, frame) else mix(frame, f, 1.0 / (k + 1))
-                    }
-                } else {
-                    val a = frames.get(n)
-                    val b = frames.get(n + 1)
-                    if (n != pair) { flow.setPair(a, b); pair = n }
-                    val t = ((s - a.time) / span).coerceIn(0.0, 1.0)
-                    if (o.motionBlur) {
-                        val d = step / span / 4
-                        flow.render(a, b, (t - d).coerceIn(0.0, 1.0), frame)
-                        flow.render(a, b, t, sample)
-                        mix(frame, sample, 0.5)
-                        flow.render(a, b, (t + d).coerceIn(0.0, 1.0), sample)
-                        mix(frame, sample, 1.0 / 3)
-                    } else flow.render(a, b, t, frame)
-                }
-
+                val a = frames.get(n)
+                val b = frames.get(n + 1)
+                if (n != pair) { flow.setPair(a, b); pair = n }
+                val span = (b.time - a.time).coerceAtLeast(1e-6)
+                flow.render(a, b, ((s - a.time) / span).coerceIn(0.0, 1.0), frame)
                 enc.write(frame, i)
                 progress(20 + (i + 1) * 80 / times.size)
             }
             enc.finish()
-            frame.release(); sample.release()
+            frame.release()
         } finally {
             interp?.release()
             writer?.release()
