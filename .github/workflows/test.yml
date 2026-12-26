@@ -1,5 +1,10 @@
 name: Emulator test
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -27,3 +32,11 @@ jobs:
           path: |
             shots/**/*.png
             logcat.txt
+      - name: Save screenshots to a branch
+        if: always()
+        run: |
+          mkdir -p /tmp/shots && find shots -name '*.png' -exec cp {} /tmp/shots/ \;
+          cd /tmp/shots
+          git init -q && git checkout -q -b screenshots
+          git add -A && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Emulator screenshots"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" screenshots
