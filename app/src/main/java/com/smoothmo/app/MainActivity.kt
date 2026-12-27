@@ -259,13 +259,7 @@ class MainActivity : Activity() {
     }
 
     private fun remapPanel(): View {
-        editor = RemapEditor(this, { remapEdited() }, { curveLayout(it) }, { remapMenu(it) }) {
-            stop()
-            interpolationDialog(this, interpolation) {
-                interpolation = it
-                editor.interpolationOn = it.on
-            }
-        }
+        editor = RemapEditor(this, { remapEdited() }, { curveLayout(it) }, { remapMenu(it) }) { openInterpolation() }
         return editor
     }
 
@@ -440,6 +434,21 @@ class MainActivity : Activity() {
     }
 
     internal fun openCurveEditor() = editor.showCurve(true)
+
+    internal fun openInterpolation() {
+        stop()
+        interpolationDialog(this, interpolation) { useInterpolation(it) }
+    }
+
+    internal fun useInterpolation(i: Interpolation) {
+        interpolation = i
+        editor.interpolationOn = i.on
+    }
+
+    internal fun playForTest() {
+        editor.showCurve(false)
+        play()
+    }
 
     // ---------- playback ----------
     private val tick = object : Runnable {

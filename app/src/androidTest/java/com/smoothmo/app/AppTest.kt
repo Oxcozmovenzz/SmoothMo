@@ -156,6 +156,13 @@ class AppTest {
             shot("2_remap")
             s.onActivity { it.openCurveEditor() }
             shot("2b_curve")
+            s.onActivity { it.openInterpolation() }
+            shot("2c_interpolation")
+            instrumentation.uiAutomation.executeShellCommand("input keyevent 4").close()
+            Thread.sleep(1000)
+            s.onActivity { it.useInterpolation(Interpolation(on = true)); it.playForTest() }
+            Thread.sleep(6000)
+            shot("2d_playing")
             s.onActivity { it.open(0) }
             shot("3_twixtor")
             s.onActivity { it.open(2) }
