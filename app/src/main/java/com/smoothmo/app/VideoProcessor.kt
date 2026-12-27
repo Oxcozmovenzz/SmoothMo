@@ -15,6 +15,7 @@ import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import java.io.File
 import java.io.RandomAccessFile
+import kotlin.math.abs
 
 class Options(
     val remap: Remap,
@@ -28,6 +29,8 @@ class Options(
     val interp: Int,
     val sensitivity: Int,
     val imagePrep: Boolean,
+    val dedupe: Boolean = true,
+    val blur: Float = 0f,      // motion blur shutter, negative trails forward
 )
 
 /** Streams the clip: cache the frames, interpolate, encode. */
@@ -60,7 +63,7 @@ class VideoProcessor(private val context: Context) {
                     f = resize(f, w, h)
                     f.time -= origin
                     // phone clips often repeat a frame, which looks like a stutter in slow motion
-                    if (previous == null || !same(previous, f)) {
+                    if (previous == null || !o.dedupe || !same(previous, f)) {
                         check(context.cacheDir.usableSpace > 300_000_000L) { "Not enough free storage. Select a shorter part." }
                         // Twixtor's "input frame rate": space the real frames evenly
                         val stamp = f.time
@@ -99,6 +102,11 @@ class VideoProcessor(private val context: Context) {
                 if (n != pair) { flow.setPair(a, b); pair = n }
                 val span = (b.time - a.time).coerceAtLeast(1e-6)
                 flow.render(a, b, ((s - a.time) / span).coerceIn(0.0, 1.0), frame)
+                if (o.blur != 0f) {
+                    // the faster the remap is playing here, the longer the streak
+                    val step = if (i > 0) s - times[i - 1] else times[1] - s
+                    flow.motionBlur(frame, step / span * abs(o.blur), o.blur < 0)
+                }
                 enc.write(frame, i)
                 progress(20 + (i + 1) * 80 / times.size)
             }

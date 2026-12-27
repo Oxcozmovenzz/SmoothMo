@@ -7,7 +7,7 @@ class RemapTest {
     @Test fun microwaveGoesStartPeakStart() {
         val t = Remap.PRESETS["Microwave"]!!.timeMap(0.5, 2.7, 60)
         assertEquals(0.0, t.first(), 1e-4)
-        assertEquals(0.5, t.maxOf { it }, 1e-3)
+        assertEquals(0.25, t.maxOf { it }, 1e-3)
         assertEquals(0.0, t.last(), 1e-4)
     }
 
@@ -16,12 +16,12 @@ class RemapTest {
         assertEquals(0.5f, Ease.SMOOTH.at(0.5f), 1e-4f)
     }
 
-    @Test fun speedChangesOnlyThatSegment() {
+    @Test fun microwaveIsFastAtTheEndsAndSlowAtThePeak() {
         val r = Remap.PRESETS["Microwave"]!!
-        val slower = r.withSpeed(1, r.speed(1) / 2)
-        assertEquals(r.speed(0), slower.speed(0), 1e-3f)
-        assertEquals(r.speed(1) / 2, slower.speed(1), 1e-3f)
-        assertEquals(6f, slower.length, 1e-3f)
+        assertEquals(1f, r.length, 0f)
+        val t = r.timeMap(1.0, 1.0, 100)
+        assertTrue(t[10] - t[0] > 4 * (t[49] - t[39]))
+        assertTrue(t[89] - t[99] > 4 * (t[50] - t[60]))
     }
 
     @Test fun speedPresetsNeverRunBackwards() {

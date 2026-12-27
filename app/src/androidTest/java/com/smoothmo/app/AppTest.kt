@@ -92,7 +92,41 @@ class AppTest {
 
     @Test fun timeRemapRenders() {
         val out = render(Remap.PRESETS["Microwave"]!!, 0, FlowInterpolator.NEAREST, "remap.mp4")
-        assertEquals(4.0, duration(out), 0.2)
+        assertEquals(1.0, duration(out), 0.2)
+    }
+
+    @Test fun remapRendersWithMotionBlur() {
+        val out = File(context.cacheDir, "blur.mp4")
+        val remap = Remap.PRESETS["Microwave"]!!
+        val options = Options(remap, 1.0, 0.0, 1.0, 30, 360, 0.0, 3, FlowInterpolator.MOTION, 70, false, true, 0.8f)
+        VideoProcessor(context).process(Uri.fromFile(video()), options, out) {}
+        assertEquals(1.0, duration(out), 0.2)
+    }
+
+    @Test fun motionBlurSmearsAMovingPicture() {
+        fun frame(shift: Int): Frame {
+            val y = Mat(360, 640, CvType.CV_8UC1)
+            val r = Random(3)
+            val data = ByteArray(640 * 360)
+            val blocks = ByteArray(100 * 50) { r.nextInt(256).toByte() }
+            for (row in 0 until 360) for (col in 0 until 640) data[row * 640 + col] = blocks[row / 8 * 100 + (col - shift + 80) / 8]
+            y.put(0, 0, data)
+            val c = Mat(180, 320, CvType.CV_8UC1, Scalar(128.0))
+            return Frame(y, c, c.clone())
+        }
+        fun detail(m: Mat): Double {
+            val edges = Mat()
+            org.opencv.imgproc.Imgproc.Laplacian(m, edges, CvType.CV_16S)
+            org.opencv.core.Core.convertScaleAbs(edges, edges)
+            return org.opencv.core.Core.mean(edges).`val`[0]
+        }
+        val flow = FlowInterpolator(640, 360, 3, FlowInterpolator.MOTION, 100, false)
+        flow.setPair(frame(0), frame(12))
+        val out = frame(0)
+        val sharp = detail(out.y)
+        flow.motionBlur(out, 1.0, false)
+        assertTrue("$sharp ${detail(out.y)}", detail(out.y) < sharp * 0.7)
+        flow.release()
     }
 
     @Test fun textExportsOnTheTrack() {
@@ -119,6 +153,8 @@ class AppTest {
             shot("1_home")
             s.onActivity { it.open(1); it.load(Uri.fromFile(file)) }
             shot("2_remap")
+            s.onActivity { it.openCurveEditor() }
+            shot("2b_curve")
             s.onActivity { it.open(0) }
             shot("3_twixtor")
             s.onActivity { it.open(2) }

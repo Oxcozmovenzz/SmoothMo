@@ -48,7 +48,7 @@ class MainActivity : Activity() {
     private var imagePrep = false
 
     // Time remap settings
-    private var frameBlend = false
+    private var interpolation = Interpolation()
 
     // Tracking
     private var track: Track? = null
@@ -79,9 +79,9 @@ class MainActivity : Activity() {
     private lateinit var playButton: IconView
     private lateinit var info: TextView
     private lateinit var trim: TrimView
-    private lateinit var editor: RemapView
-    private lateinit var frameField: DragField
-    private lateinit var speedField: DragField
+    private lateinit var editor: RemapEditor
+    private lateinit var holder: FrameLayout
+    private lateinit var controls: LinearLayout
     private lateinit var twixSpeed: DragField
     private lateinit var timeline: TimelineView
     private lateinit var trackStatus: TextView
@@ -158,7 +158,7 @@ class MainActivity : Activity() {
         p.put(Theme.text(this, "Tools for editors", 13f, Theme.DIM).apply { gravity = Gravity.START })
         val tools = listOf(
             Triple("smooth", "Twixtor", "Smooth slow motion with optical flow"),
-            Triple("remap", "Time Remap", "Keyframes and curves, plays instantly"),
+            Triple("remap", "Time Remap", "Keyframes, curve editor, time interpolation"),
             Triple("track", "Tracking", "Track a target, add text, stabilize"),
         )
         tools.forEachIndexed { i, (icon, name, about) ->
@@ -214,7 +214,7 @@ class MainActivity : Activity() {
         video.setOnPreparedListener { it.isLooping = true; video.start() }
         preview.setOnClickListener { if (source == null) pickVideo() }
 
-        val controls = row().apply { setPadding(px(12), px(4), px(12), px(4)) }
+        controls = row().apply { setPadding(px(12), px(4), px(12), px(4)) }
         info = Theme.text(this, "", 11f, Theme.DIM).apply { gravity = Gravity.START }
         controls.put(info, 0, weight = 1f)
         playButton = IconView(this, "play").apply { setOnClickListener { play() } }
@@ -228,7 +228,7 @@ class MainActivity : Activity() {
         }
         root.put(trim, h = px(48), margin = px(6))
 
-        val holder = FrameLayout(this).apply { setBackgroundColor(Theme.PANEL) }
+        holder = FrameLayout(this).apply { setBackgroundColor(Theme.PANEL) }
         panels.addAll(listOf(twixtorPanel(), remapPanel(), trackPanel()))
         panels.forEach { holder.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
         root.put(holder, h = px(330))
@@ -259,43 +259,33 @@ class MainActivity : Activity() {
     }
 
     private fun remapPanel(): View {
-        val p = column()
-        fun buttons(vararg items: Pair<String, () -> Unit>) {
-            val line = row().apply { setPadding(px(6), px(4), px(6), 0) }
-            for ((name, action) in items) line.put(pill(name) { action() }.apply { setPadding(0, px(7), 0, px(7)) }, 0, weight = 1f, margin = px(2))
-            p.put(line)
-        }
-        buttons(
-            "Presets" to { presetDialog() }, "Save" to { savePreset() },
-            "Easy Ease" to { stop(); editor.easyEase() }, "Linear" to { stop(); editor.linear() },
-        )
-        buttons(
-            "+ Key" to { stop(); editor.addKey() }, "Delete" to { stop(); editor.deleteKey() },
-            "Copy" to { editor.copyValue(); toast("Keyframe copied") },
-            "Paste" to { stop(); if (!editor.pasteValue()) toast("Copy a keyframe first") },
-        )
-        val fields = row().apply { setPadding(px(6), 0, px(6), 0) }
-        frameField = DragField(this, "SOURCE TIME", "drag ▲ later ▼ earlier") { up ->
+        editor = RemapEditor(this, { remapEdited() }, { curveLayout(it) }, { remapMenu(it) }) {
             stop()
-            val v = editor.remap.keys[editor.selected].v
-            editor.setValue((v + (up / 4 / 60 / clip()).toFloat()).coerceIn(0f, 1f))
+            interpolationDialog(this, interpolation) {
+                interpolation = it
+                editor.interpolationOn = it.on
+            }
         }
-        speedField = DragField(this, "SPEED", "drag ▲ slower ▼ faster") { up ->
-            stop()
-            val now = editor.remap.speed(editor.remap.segment(editor.playhead))
-            if (now > 0.001f) editor.setSpeed(now * 2f.pow(-up / 120))
+        return editor
+    }
+
+    /** The curve editor takes over the trim strip's space. */
+    private fun curveLayout(curve: Boolean) {
+        if (!::holder.isInitialized) return
+        trim.visibility = if (curve) View.GONE else View.VISIBLE
+        controls.visibility = if (curve) View.GONE else View.VISIBLE
+        holder.layoutParams = holder.layoutParams.apply { height = px(if (curve) 390 else 330) }
+    }
+
+    private fun remapMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 0, 0, "Presets")
+        menu.menu.add(0, 1, 1, "Save preset")
+        menu.setOnMenuItemClickListener {
+            if (it.itemId == 0) presetDialog() else savePreset()
+            true
         }
-        val blend = pill("Frame blend\nOff") {
-            frameBlend = !frameBlend
-            it.text = "Frame blend\n" + if (frameBlend) "On" else "Off"
-        }
-        fields.put(frameField, 0, px(60), 1.4f, px(2))
-        fields.put(speedField, 0, px(60), 1.4f, px(2))
-        fields.put(blend, 0, px(60), 1f, px(2))
-        p.put(fields)
-        editor = RemapView(this) { remapEdited() }
-        p.put(editor, h = 0, weight = 1f)
-        return p
+        menu.show()
     }
 
     private fun trackPanel(): View {
@@ -338,6 +328,7 @@ class MainActivity : Activity() {
         cancelAll()
         stop()
         tool = which
+        if (::editor.isInitialized && editor.inCurve) editor.showCurve(false)
         home.visibility = if (which == HOME) View.VISIBLE else View.GONE
         workspace.visibility = if (which == HOME) View.GONE else View.VISIBLE
         if (which == HOME) return
@@ -363,7 +354,7 @@ class MainActivity : Activity() {
         resetPreview()
         when (tool) {
             TWIXTOR -> twixChanged()
-            REMAP -> { editor.clipSeconds = clip(); editor.invalidate(); remapEdited(false) }
+            REMAP -> { editor.clipSeconds = clip(); remapEdited(false) }
             TRACK -> startTracker()
         }
     }
@@ -424,7 +415,9 @@ class MainActivity : Activity() {
         proxy = null
         proxyOf = ""
         trim.from = 0f
-        trim.to = if (duration > 2) (2 / duration).toFloat() else 1f
+        // remap edits are usually short, about a second and a half
+        val first = if (tool == REMAP) 1.4 else 2.0
+        trim.to = if (duration > first) (first / duration).toFloat() else 1f
         trim.thumbs = emptyList()
         val length = duration
         worker.execute {
@@ -442,6 +435,8 @@ class MainActivity : Activity() {
         open(tool)
         if (tool == REMAP) applyRemap(editor.remap)
     }
+
+    internal fun openCurveEditor() = editor.showCurve(true)
 
     // ---------- playback ----------
     private val tick = object : Runnable {
@@ -469,6 +464,7 @@ class MainActivity : Activity() {
     private fun stop() {
         playing = false
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(followVideo)
         if (::video.isInitialized) video.stopPlayback()
         if (::preview.isInitialized) preview.visibility = View.VISIBLE
     }
@@ -477,9 +473,10 @@ class MainActivity : Activity() {
         if (source == null) return pickVideo()
         if (tracking) return
         if (playing || video.isPlaying) return stop()
-        if (tool == TWIXTOR) {
+        if (tool == TWIXTOR || tool == REMAP && interpolation.on) {
+            // interpolated frames have to be rendered before they can be watched
             val file = File(cacheDir, "preview.mp4")
-            if (renderedOf == twixSignature() && file.exists()) showVideo(file) else render(360, false)
+            if (renderedOf == signature() && file.exists()) showVideo(file) else render(360, false)
         } else withProxy {
             playing = true
             startedAt = SystemClock.uptimeMillis()
@@ -490,6 +487,15 @@ class MainActivity : Activity() {
     private fun showVideo(file: File) {
         preview.visibility = View.INVISIBLE
         video.setVideoURI(Uri.fromFile(file))
+        if (tool == REMAP) handler.postDelayed(followVideo, 100)
+    }
+
+    private val followVideo: Runnable = object : Runnable {
+        override fun run() {
+            if (tool != REMAP || preview.visibility != View.INVISIBLE) return
+            if (video.duration > 0) editor.follow(video.currentPosition.toFloat() / video.duration)
+            handler.postDelayed(this, 30)
+        }
     }
 
     /** Loads the in-memory frames for the current trim, once. */
@@ -521,12 +527,9 @@ class MainActivity : Activity() {
     }
 
     private fun remapEdited(picture: Boolean = true) {
-        // touching the graph pauses playback
-        if (playing) stop()
+        // touching the editor pauses playback
+        if (playing || preview.visibility == View.INVISIBLE) stop()
         val r = editor.remap
-        frameField.value.text = Theme.time(r.keys[editor.selected].v * clip())
-        val now = r.speed(r.segment(editor.playhead))
-        speedField.value.text = if (now > 0.001f) "%.2fx".format(now) else "Freeze"
         info.text = "%.2fs / %.2fs".format(editor.playhead * r.length * clip(), r.length * clip())
         if (!picture || source == null) return
         val value = r.valueAt(editor.playhead)
@@ -762,19 +765,28 @@ class MainActivity : Activity() {
     }
 
     private fun options(short: Int): Options {
-        val twixtor = tool == TWIXTOR
-        val remap = if (twixtor) Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 100f / speed)
-        else editor.remap
+        if (tool == TWIXTOR) {
+            val line = Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 100f / speed)
+            return Options(line, line.length * clip(), startSec(), endSec(), outFps, short,
+                inputFps, vectors, interp, sensitivity, imagePrep)
+        }
+        val i = interpolation
+        val remap = editor.remap
         return Options(
-            remap, remap.length * clip(), startSec(), endSec(), outFps, short,
-            if (twixtor) inputFps else 0.0,
-            if (twixtor) vectors else 0,
-            if (twixtor) interp else if (frameBlend) FlowInterpolator.BLEND else FlowInterpolator.NEAREST,
-            sensitivity, twixtor && imagePrep
+            remap, remap.length * clip(), startSec(), endSec(), outFps, short, 0.0,
+            vectors = if (!i.on) 0 else if (i.hd) 3 else 2,
+            interp = if (i.on && (i.motionBlur || i.blending)) FlowInterpolator.MOTION else FlowInterpolator.NEAREST,
+            sensitivity = (i.sensitivity * 100).roundToInt(),
+            imagePrep = false,
+            dedupe = i.on && i.removeDuplicate,
+            // a length of 0.5 is a shutter that stays open for the whole output frame
+            blur = if (i.on && i.motionBlur) i.length * i.lengthMult * 2 * (if (i.backward) 1 else -1) else 0f,
         )
     }
 
-    private fun twixSignature() = listOf(clipKey(), speed, outFps, inputFps, vectors, interp, sensitivity, imagePrep).joinToString()
+    private fun signature(): String = if (tool == REMAP)
+        listOf("remap", clipKey(), editor.remap.encode(), outFps, interpolation).joinToString()
+    else listOf("twixtor", clipKey(), speed, outFps, inputFps, vectors, interp, sensitivity, imagePrep).joinToString()
 
     private fun export() {
         if (source == null) return pickVideo()
@@ -786,7 +798,7 @@ class MainActivity : Activity() {
         val uri = source ?: return pickVideo()
         val options = options(short)
         if (options.outSeconds > 120) return toast("Keep the output under 2 minutes")
-        val made = twixSignature()
+        val made = signature()
         val p = VideoProcessor(this).also { processor = it }
         val out = File(cacheDir, if (save) "export.mp4" else "preview.mp4")
         job(out, { report -> p.process(uri, options, out, report) }, { p.cancelled }, save) {
@@ -877,7 +889,8 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (tool != HOME) open(HOME) else super.onBackPressed()
+        if (tool == REMAP && editor.inCurve) editor.showCurve(false)
+        else if (tool != HOME) open(HOME) else super.onBackPressed()
     }
 
     override fun onPause() {

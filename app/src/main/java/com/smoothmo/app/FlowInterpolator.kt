@@ -103,6 +103,31 @@ class FlowInterpolator(
         plane(a.v, b.v, half01, half10, gridC, t, out.v)
     }
 
+    /**
+     * Smears the frame along its motion. amount = how many source frames of movement the streak covers,
+     * signed by playback direction. The streak trails behind the movement unless forward is true.
+     */
+    fun motionBlur(frame: Frame, amount: Double, forward: Boolean) {
+        if (cut || vectors == 0 || amount == 0.0) return
+        val a = amount.coerceIn(-2.5, 2.5) * if (forward) -1 else 1
+        smear(frame.y, full01, gridY, a)
+        smear(frame.u, half01, gridC, a)
+        smear(frame.v, half01, gridC, a)
+    }
+
+    private fun smear(plane: Mat, flow: Mat, grid: Mat, amount: Double) {
+        plane.convertTo(sum, CvType.CV_32F)
+        for (k in 1 until BLUR_SAMPLES) {
+            Core.addWeighted(grid, 1.0, flow, amount * k / (BLUR_SAMPLES - 1), 0.0, map)
+            Imgproc.remap(plane, sample, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            Imgproc.accumulate(sample, sum)
+        }
+        sum.convertTo(plane, CvType.CV_8U, 1.0 / BLUR_SAMPLES)
+    }
+
+    private val sum = Mat()
+    private val sample = Mat()
+
     fun copy(src: Frame, out: Frame) {
         src.y.copyTo(out.y); src.u.copyTo(out.u); src.v.copyTo(out.v)
     }
@@ -139,7 +164,7 @@ class FlowInterpolator(
     private val delta = Mat()
 
     fun release() {
-        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, w0, w1, mask, alpha, base, delta)
+        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, w0, w1, mask, alpha, base, delta, sum, sample)
             .forEach { it.release() }
     }
 
@@ -147,5 +172,6 @@ class FlowInterpolator(
         const val NEAREST = 0
         const val BLEND = 1
         const val MOTION = 2
+        private const val BLUR_SAMPLES = 12
     }
 }
