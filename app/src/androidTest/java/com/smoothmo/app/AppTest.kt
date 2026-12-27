@@ -121,11 +121,12 @@ class AppTest {
             return org.opencv.core.Core.mean(edges).`val`[0]
         }
         val flow = FlowInterpolator(640, 360, 3, FlowInterpolator.MOTION, 100, false)
-        flow.setPair(frame(0), frame(12))
+        // a small move: a big jump counts as a scene cut and is deliberately left sharp
+        flow.setPair(frame(0), frame(3))
         val out = frame(0)
         val sharp = detail(out.y)
         flow.motionBlur(out, 1.0, false)
-        assertTrue("$sharp ${detail(out.y)}", detail(out.y) < sharp * 0.7)
+        assertTrue("$sharp ${detail(out.y)}", detail(out.y) < sharp * 0.85)
         flow.release()
     }
 
