@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="SmoothMo"
-        android:icon="@android:drawable/ic_media_play"
+        android:label="Twixter"
+        android:icon="@mipmap/ic_launcher"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity

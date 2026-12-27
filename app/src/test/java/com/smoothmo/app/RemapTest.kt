@@ -11,6 +11,13 @@ class RemapTest {
         assertEquals(0.0, t.last(), 1e-4)
     }
 
+    @Test fun flippingAGraphTurnsItAround() {
+        val e = Ease.OUT
+        val f = e.flipped()
+        for (p in listOf(0.1f, 0.35f, 0.8f)) assertEquals(1 - e.at(1 - p), f.at(p), 1e-3f)
+        assertEquals(e.x1, f.flipped().x1, 1e-5f)
+    }
+
     @Test fun easingShapes() {
         assertEquals(0.3f, Ease.LINEAR.at(0.3f), 1e-4f)
         assertEquals(0.5f, Ease.SMOOTH.at(0.5f), 1e-4f)

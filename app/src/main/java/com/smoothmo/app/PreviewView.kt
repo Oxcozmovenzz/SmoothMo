@@ -3,6 +3,8 @@ package com.smoothmo.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Shader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -27,6 +29,7 @@ class PreviewView(context: Context) : View(context) {
     var index = 0
     var mode = Track.STICKER
     var sticker: Sticker? = null
+    var camera = Camera()
     var dots: List<PointF> = emptyList()
     var following: PointF? = null   // while tracking, keeps this frame point at the same spot on screen
     var moved: () -> Unit = {}
@@ -55,10 +58,16 @@ class PreviewView(context: Context) : View(context) {
         c.concat(fit)
         if (following == null) c.clipRect(0, 0, b.width, b.height)
         if (t != null && mode != Track.STICKER && following == null) {
-            c.save()
-            c.concat(t.correction(i, mode).matrix())
-            c.drawBitmap(b, 0f, 0f, paint)
-            c.restore()
+            val move = t.correction(i, mode, camera).matrix()
+            if (camera.tiles) {
+                val repeat = if (camera.mirror) Shader.TileMode.MIRROR else Shader.TileMode.REPEAT
+                val tiled = BitmapShader(b, repeat, repeat).apply { setLocalMatrix(move) }
+                val fill = Paint(Paint.FILTER_BITMAP_FLAG).apply { shader = tiled }
+                c.drawRect(0f, 0f, b.width.toFloat(), b.height.toFloat(), fill)
+            } else {
+                c.drawColor(Color.BLACK)
+                c.drawBitmap(b, move, paint)
+            }
         } else c.drawBitmap(b, 0f, 0f, paint)
 
         val item = sticker

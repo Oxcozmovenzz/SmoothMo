@@ -80,6 +80,25 @@ class FlowInterpolator(
         upscale(f10, full10, w, h)
         upscale(f01, half01, w / 2, h / 2)
         upscale(f10, half10, w / 2, h / 2)
+        confidence(full01, full10, q0)
+        confidence(full10, full01, q1)
+    }
+
+    /**
+     * How far to trust each pixel's motion: follow it to the other frame and back again. Where that
+     * does not return to the start (hidden or newly revealed areas) the value drops towards zero.
+     */
+    private fun confidence(there: Mat, back: Mat, out: Mat) {
+        Core.add(gridY, there, map)
+        Imgproc.remap(back, trip, map, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        Core.add(there, trip, trip)
+        val parts = ArrayList<Mat>()
+        Core.split(trip, parts)
+        Core.magnitude(parts[0], parts[1], out)
+        parts.forEach { it.release() }
+        Core.multiply(out, Scalar(-1.0 / (1.5 * maxOf(1.0, minOf(w, h) / 540.0))), out)
+        Core.exp(out, out)
+        Core.add(out, Scalar(1e-4), out)
     }
 
     private fun upscale(src: Mat, dst: Mat, tw: Int, th: Int) {
@@ -98,9 +117,69 @@ class FlowInterpolator(
             Core.addWeighted(a.v, 1 - t, b.v, t, 0.0, out.v)
             return
         }
-        plane(a.y, b.y, full01, full10, gridY, t, out.y)
-        plane(a.u, b.u, half01, half10, gridC, t, out.u)
-        plane(a.v, b.v, half01, half10, gridC, t, out.v)
+        // the motion as seen from the in-between frame, estimated from both directions
+        val k0 = -(1 - t) * t
+        val k1 = (1 - t) * (1 - t)
+        Core.addWeighted(full01, k0, full10, t * t, 0.0, motion)
+        Core.add(gridY, motion, mapA)
+        Core.addWeighted(full01, k1, full10, k0, 0.0, motion)
+        Core.add(gridY, motion, mapB)
+        if (interp == MOTION) {
+            // each side counts by how near it is in time and how reliable its motion is there
+            Imgproc.remap(q0, c0, mapA, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            Imgproc.remap(q1, c1, mapB, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            Core.multiply(c0, Scalar(1 - t), c0)
+            Core.multiply(c1, Scalar(t), c1)
+            Imgproc.resize(c0, c0Half, a.u.size(), 0.0, 0.0, Imgproc.INTER_AREA)
+            Imgproc.resize(c1, c1Half, a.u.size(), 0.0, 0.0, Imgproc.INTER_AREA)
+        }
+        plane(a.y, b.y, mapA, mapB, c0, c1, t, out.y)
+        Core.addWeighted(half01, k0, half10, t * t, 0.0, motion)
+        Core.add(gridC, motion, mapA)
+        Core.addWeighted(half01, k1, half10, k0, 0.0, motion)
+        Core.add(gridC, motion, mapB)
+        plane(a.u, b.u, mapA, mapB, c0Half, c1Half, t, out.u)
+        plane(a.v, b.v, mapA, mapB, c0Half, c1Half, t, out.v)
+    }
+
+    fun copy(src: Frame, out: Frame) {
+        src.y.copyTo(out.y); src.u.copyTo(out.u); src.v.copyTo(out.v)
+    }
+
+    private val map = Mat()
+    private val mapA = Mat()
+    private val mapB = Mat()
+    private val motion = Mat()
+    private val trip = Mat()
+    private val w0 = Mat()
+    private val w1 = Mat()
+    private val q0 = Mat()
+    private val q1 = Mat()
+    private val c0 = Mat()
+    private val c1 = Mat()
+    private val c0Half = Mat()
+    private val c1Half = Mat()
+    private val top = Mat()
+    private val bottom = Mat()
+    private val part = Mat()
+
+    private fun plane(a: Mat, b: Mat, ma: Mat, mb: Mat, ca: Mat, cb: Mat, t: Double, out: Mat) {
+        Imgproc.remap(a, w0, ma, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        Imgproc.remap(b, w1, mb, Mat(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        when (interp) {
+            NEAREST -> (if (t < 0.5) w0 else w1).copyTo(out)
+            BLEND -> Core.addWeighted(w0, 1 - t, w1, t, 0.0, out)
+            else -> {
+                w0.convertTo(top, CvType.CV_32F)
+                Core.multiply(top, ca, top)
+                w1.convertTo(part, CvType.CV_32F)
+                Core.multiply(part, cb, part)
+                Core.add(top, part, top)
+                Core.add(ca, cb, bottom)
+                Core.divide(top, bottom, top)
+                top.convertTo(out, CvType.CV_8U)
+            }
+        }
     }
 
     /**
@@ -159,12 +238,9 @@ class FlowInterpolator(
         base.convertTo(out, CvType.CV_8U)
     }
 
-    private val alpha = Mat()
-    private val base = Mat()
-    private val delta = Mat()
-
     fun release() {
-        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, w0, w1, mask, alpha, base, delta, sum, sample)
+        listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, sum, sample,
+            mapA, mapB, motion, trip, w0, w1, q0, q1, c0, c1, c0Half, c1Half, top, bottom, part)
             .forEach { it.release() }
     }
 

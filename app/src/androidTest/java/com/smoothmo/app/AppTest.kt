@@ -142,6 +142,19 @@ class AppTest {
         assertTrue(duration(out) > 0.7)
     }
 
+    @Test fun cameraTilesExport() {
+        val source = video()
+        var count = 0
+        readUpright(context, Uri.fromFile(source), 0.0, 2.0, 360, { false }) { count++; it.release(); true }
+        val track = Track(count, 640, 360, PointF(160f, 180f), 40f)
+        for (i in 0 until count) track.moves[i] = Move(1.0, 0.0, i * 6.0, 0.0)
+        for ((n, camera) in listOf(Camera(tiles = false), Camera(mirror = true), Camera(mirror = false)).withIndex()) {
+            val out = File(context.cacheDir, "tiles$n.mp4")
+            TrackRenderer(context, camera).render(Uri.fromFile(source), 0.0, 2.0, 360, track, Track.LOCK, null, out) {}
+            assertTrue(duration(out) > 0.7)
+        }
+    }
+
     private fun shot(name: String) {
         Thread.sleep(2500)
         instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$name.png").close()
@@ -167,6 +180,8 @@ class AppTest {
             shot("3_twixtor")
             s.onActivity { it.open(2) }
             shot("4_tracking")
+            s.onActivity { it.openTiles() }
+            shot("5_tiles")
         }
     }
 }

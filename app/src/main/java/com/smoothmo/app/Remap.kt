@@ -17,6 +17,9 @@ data class Ease(val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
         return 3 * r * r * u * a + 3 * r * u * u * b + u * u * u
     }
 
+    /** The same curve turned around: a fast start becomes a fast end. */
+    fun flipped() = Ease(1 - x2, 1 - y2, 1 - x1, 1 - y1)
+
     companion object {
         val LINEAR = Ease(0f, 0f, 1f, 1f)
         val SMOOTH = Ease(0.5f, 0f, 0.5f, 1f)

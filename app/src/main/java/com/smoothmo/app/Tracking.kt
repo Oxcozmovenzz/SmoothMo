@@ -19,6 +19,7 @@ import org.opencv.core.MatOfFloat
 import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
+import org.opencv.core.Rect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
@@ -76,6 +77,14 @@ class Sticker(val image: Bitmap, var size: Float = 0.3f, var lift: Float = 0f) {
     }
 }
 
+/** How stabilize and lock camera fill and move the picture. */
+class Camera(
+    var tiles: Boolean = true,      // fill the empty edges with copies of the picture
+    var mirror: Boolean = true,     // flip every other copy so the joins do not show
+    var zoom: Float = 1.1f,
+    var smoothing: Int = 15,        // frames on each side that stabilize averages over
+)
+
 /** The tracking data: where the target is in every frame, and the movement since it was placed. */
 class Track(val frames: Int, val width: Int, val height: Int, val centre: PointF, var radius: Float) {
     val moves = arrayOfNulls<Move>(frames)
@@ -103,25 +112,26 @@ class Track(val frames: Int, val width: Int, val height: Int, val centre: PointF
     }
 
     private var smoothed: List<Move>? = null
+    private var smoothedOver = 0
 
     fun changed() { smoothed = null }
 
-    private fun smooth(): List<Move> = smoothed ?: run {
+    private fun smooth(reach: Int): List<Move> = smoothed?.takeIf { smoothedOver == reach } ?: run {
         val all = (0 until frames).map { near(it) }
         val angle = all.map { atan2(it.b, it.a) }
         val scale = all.map { ln(hypot(it.a, it.b)) }
         all.indices.map { i ->
-            val range = maxOf(0, i - 15)..minOf(frames - 1, i + 15)
+            val range = maxOf(0, i - reach)..minOf(frames - 1, i + reach)
             val s = exp(range.map { scale[it] }.average())
             val t = range.map { angle[it] }.average()
             Move(s * cos(t), s * sin(t), range.map { all[it].tx }.average(), range.map { all[it].ty }.average())
-        }.also { smoothed = it }
+        }.also { smoothed = it; smoothedOver = reach }
     }
 
     /** Picture correction for stabilize and lock, in tracking-size pixels. */
-    fun correction(i: Int, mode: Int): Move {
-        val zoom = if (mode == STABILIZE) 1.08 else 1.2
-        val c = if (mode == STABILIZE) smooth()[i] after near(i).inverse() else {
+    fun correction(i: Int, mode: Int, camera: Camera): Move {
+        val zoom = camera.zoom.toDouble()
+        val c = if (mode == STABILIZE) smooth(camera.smoothing)[i] after near(i).inverse() else {
             val p = point(i)
             Move(1.0, 0.0, (centre.x - p.x).toDouble(), (centre.y - p.y).toDouble())
         }
@@ -172,9 +182,11 @@ class Tracker(private val track: Track, private val followShape: Boolean) {
             points.release()
             points = corners(prev, from)
         }
-        val (move, kept) = measure(prev, current, points)
+        var (move, kept) = measure(prev, current, points)
         points.release()
         points = kept
+        // a fast jerk can lose every point: look for the whole patch before giving up
+        if (move == null) move = find(prev, current, from)
         prev.release()
         previous = current
         if (move == null) return false
@@ -186,6 +198,32 @@ class Tracker(private val track: Track, private val followShape: Boolean) {
         track.changed()
         dots = kept.toArray().map { PointF(it.x.toFloat(), it.y.toFloat()) }
         return true
+    }
+
+    /** Searches around the old position for the picture that was inside the circle. */
+    private fun find(a: Mat, b: Mat, from: Int): Move? {
+        val p = track.point(from)
+        val m = track.near(from)
+        val r = (track.radius * hypot(m.a, m.b)).toInt().coerceAtLeast(10)
+        fun box(reach: Int): Rect {
+            val x0 = (p.x.toInt() - reach).coerceIn(0, a.cols() - 1)
+            val y0 = (p.y.toInt() - reach).coerceIn(0, a.rows() - 1)
+            val x1 = (p.x.toInt() + reach).coerceIn(x0 + 1, a.cols())
+            val y1 = (p.y.toInt() + reach).coerceIn(y0 + 1, a.rows())
+            return Rect(x0, y0, x1 - x0, y1 - y0)
+        }
+        val small = box(r)
+        val big = box(r * 4)
+        if (small.width < 8 || small.height < 8) return null
+        val patch = a.submat(small)
+        val area = b.submat(big)
+        val scores = Mat()
+        Imgproc.matchTemplate(area, patch, scores, Imgproc.TM_CCOEFF_NORMED)
+        val best = Core.minMaxLoc(scores)
+        patch.release(); area.release(); scores.release()
+        // only a clear match counts, so it never jumps to something that just looks similar
+        if (best.maxVal < 0.75) return null
+        return Move(1.0, 0.0, big.x + best.maxLoc.x - small.x, big.y + best.maxLoc.y - small.y)
     }
 
     fun end() {
@@ -200,6 +238,9 @@ class Tracker(private val track: Track, private val followShape: Boolean) {
         Utils.bitmapToMat(b, rgba)
         Imgproc.cvtColor(rgba, out, Imgproc.COLOR_RGBA2GRAY)
         rgba.release()
+        // lift local contrast so dark footage still has detail to follow
+        val even = Imgproc.createCLAHE(2.0, Size(8.0, 8.0))
+        even.apply(out, out)
         return out
     }
 
@@ -245,7 +286,7 @@ class Tracker(private val track: Track, private val followShape: Boolean) {
 }
 
 /** Applies a track to the clip at export size. */
-class TrackRenderer(private val context: Context) {
+class TrackRenderer(private val context: Context, private val camera: Camera = Camera()) {
     @Volatile var cancelled = false
 
     fun render(
@@ -266,7 +307,7 @@ class TrackRenderer(private val context: Context) {
                 val result = if (mode == Track.STICKER) {
                     if (sticker != null && track.moves[n] != null) stamp(f, sticker, track.stickerMatrix(n, sticker, k.toFloat()))
                     f
-                } else warp(f, track.correction(n, mode).scaled(k))
+                } else warp(f, track.correction(n, mode, camera).scaled(k))
                 enc.write(result, i)
                 if (result !== f) result.release()
                 f.release()
@@ -327,9 +368,17 @@ class TrackRenderer(private val context: Context) {
         val r = Frame(Mat(), Mat(), Mat(), f.time)
         val full = move.mat()
         val half = Move(move.a, move.b, move.tx / 2, move.ty / 2).mat()
-        Imgproc.warpAffine(f.y, r.y, full, f.y.size(), Imgproc.INTER_LINEAR, Core.BORDER_REFLECT_101)
-        Imgproc.warpAffine(f.u, r.u, half, f.u.size(), Imgproc.INTER_LINEAR, Core.BORDER_REFLECT_101)
-        Imgproc.warpAffine(f.v, r.v, half, f.v.size(), Imgproc.INTER_LINEAR, Core.BORDER_REFLECT_101)
+        val border = when {
+            !camera.tiles -> Core.BORDER_CONSTANT
+            camera.mirror -> Core.BORDER_REFLECT_101
+            else -> Core.BORDER_WRAP
+        }
+        // black in video levels, for the edges when tiles are off
+        val black = Scalar(16.0)
+        val grey = Scalar(128.0)
+        Imgproc.warpAffine(f.y, r.y, full, f.y.size(), Imgproc.INTER_LINEAR, border, black)
+        Imgproc.warpAffine(f.u, r.u, half, f.u.size(), Imgproc.INTER_LINEAR, border, grey)
+        Imgproc.warpAffine(f.v, r.v, half, f.v.size(), Imgproc.INTER_LINEAR, border, grey)
         full.release(); half.release()
         return r
     }

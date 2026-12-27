@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private var track: Track? = null
     private var backwards = false
     private var followShape = true
+    private val camera = Camera()
     @Volatile private var stopTracking = false
     private var tracking = false
 
@@ -154,7 +155,7 @@ class MainActivity : Activity() {
 
     private fun buildHome(): View {
         val p = column().apply { setPadding(px(18), px(40), px(18), px(18)) }
-        p.put(Theme.text(this, "SmoothMo", 30f).apply { gravity = Gravity.START })
+        p.put(Theme.text(this, "Twixter", 30f).apply { gravity = Gravity.START })
         p.put(Theme.text(this, "Tools for editors", 13f, Theme.DIM).apply { gravity = Gravity.START })
         val tools = listOf(
             Triple("smooth", "Twixtor", "Smooth slow motion with optical flow"),
@@ -197,7 +198,7 @@ class MainActivity : Activity() {
 
         val screen = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         video = VideoView(this)
-        preview = PreviewView(this)
+        preview = PreviewView(this).also { it.camera = camera }
         overlay = column().apply {
             gravity = Gravity.CENTER
             setBackgroundColor(Color.argb(210, 0, 0, 0))
@@ -270,7 +271,7 @@ class MainActivity : Activity() {
         controls.visibility = if (curve) View.GONE else View.VISIBLE
         // no layout params yet while the screen is still being built
         val size = holder.layoutParams ?: return
-        size.height = px(if (curve) 390 else 330)
+        size.height = px(if (curve) 420 else 330)
         holder.layoutParams = size
     }
 
@@ -311,7 +312,7 @@ class MainActivity : Activity() {
         p.put(actions)
         val tools = row()
         for ((name, action) in listOf<Pair<String, () -> Unit>>(
-            "Connect" to { connect() }, "Adjust" to { adjust() },
+            "Connect" to { connect() }, "Adjust" to { adjust() }, "Tiles" to { openTiles() },
             "Delete" to { preview.sticker = null; preview.mode = Track.STICKER; preview.invalidate() },
             "Clear" to { clearTrack() },
         )) tools.put(pill(name) { action() }, 0, weight = 1f, margin = px(2))
@@ -702,6 +703,31 @@ class MainActivity : Activity() {
             .setPositiveButton("Done", null).show()
     }
 
+    internal fun openTiles() {
+        val box = column().apply { setPadding(px(20), px(12), px(20), px(8)) }
+        caption(box, "Used by Stabilize and Lock camera (set one with Connect).")
+        fun toggle(name: String, on: Boolean, set: (Boolean) -> Unit) = Switch(this).apply {
+            text = name
+            isChecked = on
+            setPadding(0, px(10), 0, px(10))
+            setOnCheckedChangeListener { _, v -> set(v); preview.invalidate() }
+            box.put(this)
+        }
+        lateinit var mirrored: Switch
+        toggle("Tiles", camera.tiles) { camera.tiles = it; mirrored.isEnabled = it }
+        mirrored = toggle("Mirrored", camera.mirror) { camera.mirror = it }
+        mirrored.isEnabled = camera.tiles
+        val zoomName = caption(box, "")
+        fun zoomText() { zoomName.text = "Zoom ${(camera.zoom * 100).roundToInt()}%" }
+        zoomText()
+        box.put(slider(50, ((camera.zoom - 1) * 100).roundToInt()) { camera.zoom = 1 + it / 100f; zoomText(); preview.invalidate() })
+        val smoothName = caption(box, "")
+        fun smoothText() { smoothName.text = "Stabilize smoothness ${camera.smoothing}" }
+        smoothText()
+        box.put(slider(57, camera.smoothing - 3) { camera.smoothing = it + 3; smoothText(); preview.invalidate() })
+        AlertDialog.Builder(this).setTitle("Tiles and camera").setView(box).setPositiveButton("Done", null).show()
+    }
+
     private fun connect() {
         if (track == null || tracking) return toast("Track the target first")
         val items = arrayOf("Text", "Image from gallery", "Stabilize the video", "Lock camera on target")
@@ -828,7 +854,7 @@ class MainActivity : Activity() {
         val from = startSec()
         val to = endSec()
         val short = shortSide
-        val r = TrackRenderer(this).also { renderer = it }
+        val r = TrackRenderer(this, camera).also { renderer = it }
         val out = File(cacheDir, "export.mp4")
         job(out, { report -> r.render(uri, from, to, short, data, mode, item, out, report) }, { r.cancelled }, true) {}
     }
@@ -861,7 +887,7 @@ class MainActivity : Activity() {
     private fun offerNext(out: File) {
         val next = if (tool == REMAP) TWIXTOR else REMAP
         val name = if (next == REMAP) "Time Remap" else "Twixtor"
-        AlertDialog.Builder(this).setTitle("Saved to Movies/SmoothMo")
+        AlertDialog.Builder(this).setTitle("Saved to Movies/Twixter")
             .setMessage("Open this result in $name?")
             .setPositiveButton("Open") { _, _ ->
                 val copy = File(cacheDir, "next.mp4")
@@ -890,9 +916,9 @@ class MainActivity : Activity() {
 
     private fun saveToGallery(file: File) {
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "SmoothMo_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, "Twixter_${System.currentTimeMillis()}.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SmoothMo")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Twixter")
         }
         val dest = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("Could not create the gallery file")

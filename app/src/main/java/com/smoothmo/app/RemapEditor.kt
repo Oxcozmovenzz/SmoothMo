@@ -47,6 +47,7 @@ class RemapEditor(
         set(x) { field = x; interpValue.text = if (x) "On" else "Off" }
 
     private var copied: Float? = null
+    private var copiedGraph: Ease? = null
     private var curve = false
     private val d = resources.displayMetrics.density
     private fun px(n: Int) = (n * d).toInt()
@@ -87,6 +88,8 @@ class RemapEditor(
     private val graph = Graph(context)
     private val shapes = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val graphRow = LinearLayout(context)
+    private val graphTools = line(ROW)
+    private val pasteGraph = icon("Paste graph", 12f) { copiedGraph?.let { setEase(it) } }
     private val space = View(context)
     private val ruler = Ruler(context)
     private val bubble = Theme.text(context, "", 14f).apply {
@@ -124,6 +127,14 @@ class RemapEditor(
         graphRow.add(shapes, px(40), MATCH_PARENT)
         graphRow.add(graph, 0, MATCH_PARENT, 1f)
         column.add(graphRow, MATCH_PARENT, 0, 1f)
+
+        val copyGraph = icon("Copy graph", 12f) {
+            copiedGraph = remap.keys[remap.segment(playhead)].ease
+            refresh()
+        }
+        val flipGraph = icon("Flip graph", 12f) { setEase(remap.keys[remap.segment(playhead)].ease.flipped()) }
+        for (b in listOf(copyGraph, pasteGraph, flipGraph)) graphTools.add(b, 0, MATCH_PARENT, 1f)
+        column.add(graphTools, MATCH_PARENT, px(34))
 
         column.add(ruler, MATCH_PARENT, px(46))
         addView(column, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -170,6 +181,7 @@ class RemapEditor(
         interpRow.visibility = if (on) View.GONE else View.VISIBLE
         space.visibility = if (on) View.GONE else View.VISIBLE
         graphRow.visibility = if (on) View.VISIBLE else View.GONE
+        graphTools.visibility = if (on) View.VISIBLE else View.GONE
         curveMode(on)
         refresh()
     }
@@ -183,6 +195,7 @@ class RemapEditor(
         copyButton.visibility = keyIcons
         pasteButton.visibility = if (copied != null && !curve) View.VISIBLE else View.GONE
         deleteButton.visibility = if (on > 0 && on < remap.keys.size - 1 && !curve) View.VISIBLE else View.GONE
+        pasteGraph.alpha = if (copiedGraph == null) 0.35f else 1f
         rowName.visibility = if (on >= 0 && !curve) View.INVISIBLE else View.VISIBLE
         value.text = Theme.time(remap.valueAt(playhead) * clipSeconds)
         strip.invalidate()
