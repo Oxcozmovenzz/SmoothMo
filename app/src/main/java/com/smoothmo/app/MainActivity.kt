@@ -274,7 +274,10 @@ class MainActivity : Activity() {
         if (!::holder.isInitialized) return
         trim.visibility = if (curve) View.GONE else View.VISIBLE
         controls.visibility = if (curve) View.GONE else View.VISIBLE
-        holder.layoutParams = holder.layoutParams.apply { height = px(if (curve) 390 else 330) }
+        // no layout params yet while the screen is still being built
+        val size = holder.layoutParams ?: return
+        size.height = px(if (curve) 390 else 330)
+        holder.layoutParams = size
     }
 
     private fun remapMenu(anchor: View) {
