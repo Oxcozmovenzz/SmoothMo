@@ -31,6 +31,7 @@ class Options(
     val imagePrep: Boolean,
     val dedupe: Boolean = true,
     val blur: Float = 0f,      // motion blur shutter, negative trails forward
+    val sound: Boolean = false, // keep the sound, following the same speed changes
 )
 
 /** Streams the clip: cache the frames, interpolate, encode. */
@@ -42,81 +43,144 @@ class VideoProcessor(private val context: Context) {
         var cache: FrameCache? = null
         var writer: Writer? = null
         var interp: FlowInterpolator? = null
+        var source: Source? = null
+        var a: Frame? = null
+        var b: Frame? = null
         try {
-            // pass 1: decode the selected part to storage, so it can be played in any direction
-            val reader = Reader(context, uri, o.startSec) { cancelled }
-            var w = 0
-            var h = 0
-            val rotation: Int
-            try {
-                var previous: Frame? = null
-                var origin = 0.0
-                while (!cancelled) {
-                    var f = reader.next() ?: break
-                    if (previous == null) {
-                        val scale = minOf(1.0, o.shortSide.toDouble() / minOf(reader.width, reader.height))
-                        w = (reader.width * scale).toInt() / 2 * 2
-                        h = (reader.height * scale).toInt() / 2 * 2
-                        origin = f.time
-                        cache = FrameCache(cacheFile, w, h)
-                    }
-                    f = resize(f, w, h)
-                    f.time -= origin
-                    // phone clips often repeat a frame, which looks like a stutter in slow motion
-                    if (previous == null || !o.dedupe || !same(previous, f)) {
-                        check(context.cacheDir.usableSpace > 300_000_000L) { "Not enough free storage. Select a shorter part." }
-                        // Twixtor's "input frame rate": space the real frames evenly
-                        val stamp = f.time
-                        if (o.inputFps > 0) f.time = cache!!.size / o.inputFps
-                        cache!!.add(f)
-                        f.time = stamp
-                        previous?.release()
-                        previous = f
-                    } else f.release()
-                    val done = previous!!.time / (o.endSec - o.startSec)
+            val src = Source(uri, o).also { source = it }
+            // a remap that only moves forward can be rendered while decoding, with no length limit from storage
+            val order = o.remap.timeMap(1.0, o.outSeconds, o.fps)
+            val streaming = o.inputFps == 0.0 && (1 until order.size).all { order[it] >= order[it - 1] }
+            var length = o.endSec - o.startSec
+            val first = src.next() ?: error("No frames in the selected part")
+            if (streaming) {
+                a = first
+                b = src.next() ?: error("The selected part is too short")
+            } else {
+                // pass 1: decode the selected part to storage, so it can be played in any direction
+                val frames = FrameCache(cacheFile, src.w, src.h).also { cache = it }
+                var f: Frame? = first
+                while (f != null && !cancelled) {
+                    check(context.cacheDir.usableSpace > 300_000_000L) { "Not enough free storage. Select a shorter part." }
+                    val done = f.time / length
+                    // Twixtor's "input frame rate": space the real frames evenly
+                    if (o.inputFps > 0) f.time = frames.size / o.inputFps
+                    frames.add(f)
+                    f.release()
                     progress((done * 20).toInt().coerceIn(0, 20))
                     if (done >= 1.0) break
+                    f = src.next()
                 }
-                previous?.release()
-                rotation = reader.rotation
-            } finally {
-                reader.release()
+                if (cancelled) return
+                check(frames.size >= 2) { "The selected part has no movement or is too short" }
+                length = minOf(length, frames.time(frames.size - 1))
             }
-            if (cancelled) return
-            val frames = cache ?: error("No frames in the selected part")
-            check(frames.size >= 2) { "The selected part has no movement or is too short" }
+            val rotation = src.rotation
+            val w = src.w
+            val h = src.h
 
             // pass 2: render the time map
             val flow = FlowInterpolator(w, h, o.vectors, o.interp, o.sensitivity, o.imagePrep).also { interp = it }
             val enc = Writer(out, w, h, o.fps, rotation).also { writer = it }
-            val length = minOf(o.endSec - o.startSec, frames.time(frames.size - 1))
             val times = o.remap.timeMap(length, o.outSeconds, o.fps)
             val frame = blank(w, h)
             var pair = -1
+            var passed = 0
+            val start = if (streaming) 0 else 20
 
             for ((i, s) in times.withIndex()) {
                 if (cancelled) break
-                val n = frames.indexBefore(s)
-                val a = frames.get(n)
-                val b = frames.get(n + 1)
-                if (n != pair) { flow.setPair(a, b); pair = n }
-                val span = (b.time - a.time).coerceAtLeast(1e-6)
-                flow.render(a, b, ((s - a.time) / span).coerceIn(0.0, 1.0), frame)
+                val x: Frame
+                val y: Frame
+                val n: Int
+                if (streaming) {
+                    while (s >= b!!.time) {
+                        val next = src.next() ?: break
+                        a!!.release(); a = b; b = next; passed++
+                    }
+                    x = a!!; y = b!!; n = passed
+                } else {
+                    val frames = cache!!
+                    n = frames.indexBefore(s)
+                    x = frames.get(n)
+                    y = frames.get(n + 1)
+                }
+                if (n != pair) { flow.setPair(x, y); pair = n }
+                val span = (y.time - x.time).coerceAtLeast(1e-6)
+                flow.render(x, y, ((s - x.time) / span).coerceIn(0.0, 1.0), frame)
                 if (o.blur != 0f) {
                     // the faster the remap is playing here, the longer the streak
                     val step = if (i > 0) s - times[i - 1] else times[1] - s
                     flow.motionBlur(frame, step / span * abs(o.blur), o.blur < 0)
                 }
                 enc.write(frame, i)
-                progress(20 + (i + 1) * 80 / times.size)
+                progress(start + (i + 1) * (99 - start) / times.size)
             }
-            enc.finish()
             frame.release()
+            if (cancelled) return
+            enc.finish()
+            enc.release()
+            writer = null
+            if (o.sound) {
+                val map = o.remap.timeMap(length, o.outSeconds, 1000)
+                Sound.add(context, uri, o.startSec, o.endSec, map, out) { cancelled }
+            }
+            progress(100)
         } finally {
+            a?.release()
+            b?.release()
+            source?.release()
             interp?.release()
             writer?.release()
             cache?.close()
             cacheFile.delete()
+        }
+    }
+
+    /** The selected part's frames in order, resized, with repeated ones left out. */
+    private inner class Source(uri: Uri, private val o: Options) {
+        private val reader = Reader(context, uri, o.startSec) { cancelled }
+        private var previous: Frame? = null
+        private var origin = 0.0
+        private var ended = false
+        var w = 0
+            private set
+        var h = 0
+            private set
+        val rotation get() = reader.rotation
+
+        fun next(): Frame? {
+            var skipped = 0
+            while (!ended && !cancelled) {
+                var f = reader.next() ?: break
+                val before = previous
+                if (before == null) {
+                    val scale = minOf(1.0, o.shortSide.toDouble() / minOf(reader.width, reader.height))
+                    w = (reader.width * scale).toInt() / 2 * 2
+                    h = (reader.height * scale).toInt() / 2 * 2
+                    origin = f.time
+                }
+                f = resize(f, w, h)
+                f.time -= origin
+                // phone clips often repeat a frame, which looks like a stutter in slow motion.
+                // Only short repeats are dropped, so a real pause stays a pause
+                if (o.dedupe && before != null && skipped < 3 && same(before, f)) {
+                    skipped++
+                    f.release()
+                    continue
+                }
+                // the first frame past the end is still needed to interpolate up to the end
+                if (f.time >= o.endSec - o.startSec) ended = true
+                before?.release()
+                previous = Frame(f.y.clone(), f.u.clone(), f.v.clone(), f.time)
+                return f
+            }
+            return null
+        }
+
+        fun release() {
+            previous?.release()
+            reader.release()
         }
     }
 
@@ -294,8 +358,9 @@ internal class Writer(out: File, private val w: Int, private val h: Int, private
     init {
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-        f.setInteger(MediaFormat.KEY_BIT_RATE, (w.toLong() * h * fps / 5).toInt())
-        f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+        f.setInteger(MediaFormat.KEY_BIT_RATE, minOf(w.toLong() * h * fps / 5, 40_000_000L).toInt())
+        // only a hint for the encoder; the timestamps set the real rate, and some refuse 90 or 120 here
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, minOf(fps, 60))
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         encoder.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         encoder.start()

@@ -155,6 +155,30 @@ class AppTest {
         }
     }
 
+    private fun read(f: File, key: Int): String? {
+        val r = MediaMetadataRetriever()
+        r.setDataSource(f.path)
+        return r.extractMetadata(key).also { r.release() }
+    }
+
+    @Test fun frameRateGoesUpAndKeepsSound() {
+        val source = video()
+        Sound.write(source, Pcm(ShortArray(44100) { (8000 * kotlin.math.sin(it * 0.06)).toInt().toShort() }, 44100, 1))
+        val line = Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 1f)
+        for ((n, options) in listOf(
+            Options(line, 1.0, 0.0, 1.0, 120, 360, 0.0, 3, FlowInterpolator.MOTION, 70, false, sound = true),
+            // backwards goes through the other path, and its sound plays backwards
+            Options(Remap.PRESETS["Reverse"]!!, 1.0, 0.0, 1.0, 60, 360, 0.0, 0, FlowInterpolator.NEAREST, 70, false, sound = true),
+        ).withIndex()) {
+            val out = File(context.cacheDir, "sound$n.mp4")
+            VideoProcessor(context).process(Uri.fromFile(source), options, out) {}
+            assertEquals(1.0, duration(out), 0.15)
+            assertEquals("yes", read(out, MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            val frames = read(out, MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toInt()
+            assertEquals(options.fps.toDouble(), frames.toDouble(), 2.0)
+        }
+    }
+
     private fun shot(name: String) {
         Thread.sleep(2500)
         instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$name.png").close()
@@ -182,6 +206,10 @@ class AppTest {
             shot("4_tracking")
             s.onActivity { it.openTiles() }
             shot("5_tiles")
+            instrumentation.uiAutomation.executeShellCommand("input keyevent 4").close()
+            Thread.sleep(1000)
+            s.onActivity { it.open(3) }
+            shot("6_framerate")
         }
     }
 }

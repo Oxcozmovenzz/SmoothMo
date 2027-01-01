@@ -55,26 +55,41 @@ class Proxy(val frames: List<Bitmap>, private val times: DoubleArray) {
     val length get() = times.last()
 
     companion object {
-        const val MAX_FRAMES = 300
-
-        fun load(context: Context, uri: Uri, start: Double, end: Double, cancelled: () -> Boolean): Proxy {
+        /**
+         * everyFrame is for tracking, which needs each one. Playback only needs a picture of the clip,
+         * so a long video keeps every 2nd, 4th... frame instead of being refused.
+         */
+        fun load(
+            context: Context, uri: Uri, start: Double, end: Double, everyFrame: Boolean, cancelled: () -> Boolean,
+        ): Proxy {
+            val long = end - start > 10
+            val max = if (everyFrame) 900 else 300
             val frames = ArrayList<Bitmap>()
             val times = ArrayList<Double>()
             var origin = 0.0
             var tooLong = false
-            readUpright(context, uri, start, end, 360, cancelled) { f ->
-                if (frames.size >= MAX_FRAMES) {
-                    tooLong = true
-                    f.release()
-                    return@readUpright false
+            var stride = 1
+            var n = 0
+            readUpright(context, uri, start, end, if (everyFrame && long) 270 else 360, cancelled) { f ->
+                if (n == 0) origin = f.time
+                if (n++ % stride == 0) {
+                    if (frames.size >= max) {
+                        if (everyFrame) {
+                            tooLong = true
+                            f.release()
+                            return@readUpright false
+                        }
+                        // halve what is kept and carry on
+                        for (i in frames.size - 1 downTo 1) if (i % 2 == 1) { frames.removeAt(i); times.removeAt(i) }
+                        stride *= 2
+                    }
+                    frames.add(bitmap(f))
+                    times.add(f.time - origin)
                 }
-                if (frames.isEmpty()) origin = f.time
-                frames.add(bitmap(f))
-                times.add(f.time - origin)
                 f.release()
                 true
             }
-            check(!tooLong) { "Trim the clip shorter (up to $MAX_FRAMES frames)" }
+            check(!tooLong) { "Tracking works on up to $max frames (about 30s). Select that part below." }
             check(frames.size >= 2) { "Select a longer part" }
             return Proxy(frames, times.toDoubleArray())
         }

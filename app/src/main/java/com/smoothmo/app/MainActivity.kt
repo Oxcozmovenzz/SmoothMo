@@ -31,6 +31,7 @@ private const val HOME = -1
 private const val TWIXTOR = 0
 private const val REMAP = 1
 private const val TRACK = 2
+private const val FPS = 3
 
 class MainActivity : Activity() {
     private var tool = HOME
@@ -47,7 +48,13 @@ class MainActivity : Activity() {
     private var sensitivity = 70
     private var imagePrep = false
 
+    // Frame rate converter
+    private var targetFps = 60
+    private var bestFps = true
+    private var sourceFps = 0.0
+
     // Time remap settings
+    private var remapSound = true
     private var interpolation = Interpolation()
 
     // Tracking
@@ -161,6 +168,7 @@ class MainActivity : Activity() {
             Triple("smooth", "Twixtor", "Smooth slow motion with optical flow"),
             Triple("remap", "Time Remap", "Keyframes, curve editor, time interpolation"),
             Triple("track", "Tracking", "Track a target, add text, stabilize"),
+            Triple("clip", "Frame Rate", "Turn 24 fps into smooth 30, 60, 90 or 120"),
         )
         tools.forEachIndexed { i, (icon, name, about) ->
             val card = row().apply {
@@ -230,7 +238,7 @@ class MainActivity : Activity() {
         root.put(trim, h = px(48), margin = px(6))
 
         holder = FrameLayout(this).apply { setBackgroundColor(Theme.PANEL) }
-        panels.addAll(listOf(twixtorPanel(), remapPanel(), trackPanel()))
+        panels.addAll(listOf(twixtorPanel(), remapPanel(), trackPanel(), fpsPanel()))
         panels.forEach { holder.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
         root.put(holder, h = px(330))
         return root
@@ -259,6 +267,26 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(p) }
     }
 
+    private fun fpsPanel(): View {
+        val p = column().apply { setPadding(px(10), px(8), px(10), px(12)) }
+        choices(p, "Make it", listOf("30 fps", "60 fps", "90 fps", "120 fps"), 1) {
+            targetFps = intArrayOf(30, 60, 90, 120)[it]
+            renderedOf = ""
+            stop()
+            fpsChanged()
+        }
+        choices(p, "Quality", listOf("Fast", "Best (slower)"), 1) { bestFps = it == 1; stop() }
+        caption(p, "Same length and speed, with new in-between frames made by optical flow. Sound is kept.")
+        caption(p, "Your screen may not show 90 or 120 fps in full, but the saved file has it.")
+        return ScrollView(this).apply { addView(p) }
+    }
+
+    private fun fpsChanged() {
+        val from = if (sourceFps > 0) "${sourceFps.roundToInt()} fps" else "Video"
+        info.text = "$from → $targetFps fps"
+        showQuality()
+    }
+
     private fun remapPanel(): View {
         editor = RemapEditor(this, { remapEdited() }, { curveLayout(it) }, { remapMenu(it) }) { openInterpolation() }
         return editor
@@ -279,8 +307,13 @@ class MainActivity : Activity() {
         val menu = PopupMenu(this, anchor)
         menu.menu.add(0, 0, 0, "Presets")
         menu.menu.add(0, 1, 1, "Save preset")
+        menu.menu.add(0, 2, 2, "Keep sound").setCheckable(true).isChecked = remapSound
         menu.setOnMenuItemClickListener {
-            if (it.itemId == 0) presetDialog() else savePreset()
+            when (it.itemId) {
+                0 -> presetDialog()
+                1 -> savePreset()
+                else -> { remapSound = !remapSound; stop() }
+            }
             true
         }
         menu.show()
@@ -330,7 +363,8 @@ class MainActivity : Activity() {
         home.visibility = if (which == HOME) View.VISIBLE else View.GONE
         workspace.visibility = if (which == HOME) View.GONE else View.VISIBLE
         if (which == HOME) return
-        heading.text = listOf("Twixtor", "Time Remap", "Tracking")[which]
+        heading.text = listOf("Twixtor", "Time Remap", "Tracking", "Frame Rate")[which]
+        showQuality()
         panels.forEachIndexed { i, v -> v.visibility = if (i == which) View.VISIBLE else View.GONE }
         resetPreview()
         renderedOf = ""
@@ -346,6 +380,7 @@ class MainActivity : Activity() {
     private fun startSec() = duration * trim.from
     private fun endSec() = duration * trim.to
     private fun clipKey() = "$source ${startSec()} ${endSec()}"
+    private fun proxyKey() = "${clipKey()} ${tool == TRACK}"
 
     private fun clipChanged() {
         stop()
@@ -354,6 +389,7 @@ class MainActivity : Activity() {
             TWIXTOR -> twixChanged()
             REMAP -> { editor.clipSeconds = clip(); remapEdited(false) }
             TRACK -> startTracker()
+            FPS -> fpsChanged()
         }
     }
 
@@ -413,9 +449,9 @@ class MainActivity : Activity() {
         proxy = null
         proxyOf = ""
         trim.from = 0f
-        // remap edits are usually short, about a second and a half
-        val first = if (tool == REMAP) 1.4 else 2.0
-        trim.to = if (duration > first) (first / duration).toFloat() else 1f
+        // the whole video; drag the handles to use only a part
+        trim.to = 1f
+        sourceFps = frameRate(uri)
         trim.thumbs = emptyList()
         val length = duration
         worker.execute {
@@ -432,6 +468,15 @@ class MainActivity : Activity() {
         }
         open(tool)
         if (tool == REMAP) applyRemap(editor.remap)
+    }
+
+    private fun frameRate(uri: Uri): Double {
+        val r = MediaMetadataRetriever()
+        return runCatching {
+            r.setDataSource(this, uri)
+            val count = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toDouble()
+            if (duration > 0) count / duration else 0.0
+        }.getOrDefault(0.0).also { r.release() }
     }
 
     internal fun openCurveEditor() = editor.showCurve(true)
@@ -486,7 +531,7 @@ class MainActivity : Activity() {
         if (source == null) return pickVideo()
         if (tracking) return
         if (playing || video.isPlaying) return stop()
-        if (tool == TWIXTOR || tool == REMAP && interpolation.on) {
+        if (tool == TWIXTOR || tool == FPS || tool == REMAP && interpolation.on) {
             // interpolated frames have to be rendered before they can be watched
             val file = File(cacheDir, "preview.mp4")
             if (renderedOf == signature() && file.exists()) showVideo(file) else render(360, false)
@@ -514,14 +559,15 @@ class MainActivity : Activity() {
     /** Loads the in-memory frames for the current trim, once. */
     private fun withProxy(then: (Proxy) -> Unit) {
         val uri = source ?: return pickVideo()
-        val key = clipKey()
+        val everyFrame = tool == TRACK
+        val key = proxyKey()
         proxy?.let { if (proxyOf == key) return then(it) }
         loadCancelled = false
         busy("Loading frames…")
         val from = startSec()
         val to = endSec()
         thread {
-            val result = runCatching { Proxy.load(this, uri, from, to) { loadCancelled } }
+            val result = runCatching { Proxy.load(this, uri, from, to, everyFrame) { loadCancelled } }
             runOnUiThread {
                 idle()
                 if (loadCancelled) return@runOnUiThread
@@ -547,7 +593,7 @@ class MainActivity : Activity() {
         if (!picture || source == null) return
         val value = r.valueAt(editor.playhead)
         val p = proxy
-        if (p != null && proxyOf == clipKey()) preview.frame = p.frames[p.index(value * p.length)]
+        if (p != null && proxyOf == proxyKey()) preview.frame = p.frames[p.index(value * p.length)]
         else withProxy { preview.frame = it.frames[it.index(value * it.length)] }
     }
 
@@ -808,6 +854,11 @@ class MainActivity : Activity() {
             return Options(line, line.length * clip(), startSec(), endSec(), outFps, short,
                 inputFps, vectors, interp, sensitivity, imagePrep)
         }
+        if (tool == FPS) {
+            val line = Remap(listOf(Key(0f, 0f, Ease.LINEAR), Key(1f, 1f, Ease.LINEAR)), 1f)
+            return Options(line, clip(), startSec(), endSec(), targetFps, short, 0.0,
+                if (bestFps) 3 else 2, FlowInterpolator.MOTION, 70, false, sound = true)
+        }
         val i = interpolation
         val remap = editor.remap
         return Options(
@@ -819,12 +870,15 @@ class MainActivity : Activity() {
             dedupe = i.on && i.removeDuplicate,
             // a length of 0.5 is a shutter that stays open for the whole output frame
             blur = if (i.on && i.motionBlur) i.length * i.lengthMult * 2 * (if (i.backward) 1 else -1) else 0f,
+            sound = remapSound,
         )
     }
 
-    private fun signature(): String = if (tool == REMAP)
-        listOf("remap", clipKey(), editor.remap.encode(), outFps, interpolation).joinToString()
-    else listOf("twixtor", clipKey(), speed, outFps, inputFps, vectors, interp, sensitivity, imagePrep).joinToString()
+    private fun signature(): String = when (tool) {
+        REMAP -> listOf("remap", clipKey(), editor.remap.encode(), outFps, interpolation, remapSound)
+        FPS -> listOf("fps", clipKey(), targetFps, bestFps)
+        else -> listOf("twixtor", clipKey(), speed, outFps, inputFps, vectors, interp, sensitivity, imagePrep)
+    }.joinToString()
 
     private fun export() {
         if (source == null) return pickVideo()
@@ -835,7 +889,7 @@ class MainActivity : Activity() {
     private fun render(short: Int, save: Boolean) {
         val uri = source ?: return pickVideo()
         val options = options(short)
-        if (options.outSeconds > 120) return toast("Keep the output under 2 minutes")
+        if (options.outSeconds > 600) return toast("Keep the output under 10 minutes")
         val made = signature()
         val p = VideoProcessor(this).also { processor = it }
         val out = File(cacheDir, if (save) "export.mp4" else "preview.mp4")
@@ -866,7 +920,15 @@ class MainActivity : Activity() {
             var error: String? = null
             try {
                 var last = -1
-                work { v -> if (v != last) { last = v; runOnUiThread { percent.text = "$v%" } } }
+                val began = SystemClock.uptimeMillis()
+                work { v ->
+                    if (v != last) {
+                        last = v
+                        val left = if (v < 5) 0 else ((SystemClock.uptimeMillis() - began) / 1000 * (100 - v) / v).toInt()
+                        val note = if (left < 1) "" else if (left < 60) "\n${left}s left" else "\n${left / 60}m ${left % 60}s left"
+                        runOnUiThread { percent.text = "$v%$note" }
+                    }
+                }
                 if (!cancelled() && save) saveToGallery(out)
             } catch (e: Throwable) {
                 error = e.message ?: e.javaClass.simpleName
@@ -897,12 +959,16 @@ class MainActivity : Activity() {
             }.setNegativeButton("Done", null).show()
     }
 
-    private fun showQuality() { quality.text = "${shortSide}p · $outFps ▾" }
+    private fun showQuality() {
+        quality.text = if (tool == FPS) "${shortSide}p ▾" else "${shortSide}p · $outFps ▾"
+    }
 
     private fun qualityMenu(anchor: View) {
         val menu = PopupMenu(this, anchor)
-        val options = listOf(720 to 30, 720 to 60, 1080 to 30, 1080 to 60)
-        options.forEachIndexed { i, (s, f) -> menu.menu.add(0, i, i, "${s}p · $f fps") }
+        // the frame rate tool picks its rate in its own panel
+        val rates = tool != FPS
+        val options = if (rates) listOf(720 to 30, 720 to 60, 1080 to 30, 1080 to 60) else listOf(720 to outFps, 1080 to outFps)
+        options.forEachIndexed { i, (s, f) -> menu.menu.add(0, i, i, if (rates) "${s}p · $f fps" else "${s}p") }
         menu.setOnMenuItemClickListener {
             shortSide = options[it.itemId].first
             outFps = options[it.itemId].second
