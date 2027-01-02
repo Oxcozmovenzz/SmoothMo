@@ -179,6 +179,42 @@ class AppTest {
         }
     }
 
+    /** Times the two heavy steps on a 720p picture, so a change can be compared with the last one. */
+    @Test fun benchmark() {
+        fun frame(i: Int): Frame {
+            val y = Mat()
+            org.opencv.android.Utils.bitmapToMat(picture(i, 1280, 720), y)
+            org.opencv.imgproc.Imgproc.cvtColor(y, y, org.opencv.imgproc.Imgproc.COLOR_RGBA2GRAY)
+            val c = Mat(360, 640, CvType.CV_8UC1, Scalar(128.0))
+            return Frame(y, c, c.clone())
+        }
+        val frames = (0..6).map { frame(it) }
+        val out = frame(0)
+        val flow = FlowInterpolator(1280, 720, 3, FlowInterpolator.MOTION, 70, false)
+        val writer = Writer(File(context.cacheDir, "bench.mp4"), 1280, 720, 30, 0)
+        var pair = 0L
+        var render = 0L
+        var write = 0L
+        var n = 0
+        repeat(3) {
+            for (i in 0 until 6) {
+                var t = System.nanoTime()
+                flow.setPair(frames[i], frames[i + 1])
+                pair += System.nanoTime() - t
+                t = System.nanoTime()
+                flow.render(frames[i], frames[i + 1], 0.5, out)
+                render += System.nanoTime() - t
+                t = System.nanoTime()
+                writer.write(out, n++)
+                write += System.nanoTime() - t
+            }
+        }
+        writer.finish()
+        writer.release()
+        flow.release()
+        android.util.Log.i("BENCH", "per frame ms: flow ${pair / n / 1000000} render ${render / n / 1000000} write ${write / n / 1000000}")
+    }
+
     private fun shot(name: String) {
         Thread.sleep(2500)
         instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$name.png").close()
