@@ -1,0 +1,8 @@
+<resources>
+    <style name="Twixter" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#1F45E0</item>
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27" xmlns:tools="http://schemas.android.com/tools">true</item>
+    </style>
+</resources>
