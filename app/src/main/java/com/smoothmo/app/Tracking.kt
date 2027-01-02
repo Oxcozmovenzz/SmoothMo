@@ -291,7 +291,7 @@ class TrackRenderer(private val context: Context, private val camera: Camera = C
 
     fun render(
         uri: Uri, start: Double, end: Double, shortSide: Int, track: Track, mode: Int, sticker: Sticker?,
-        out: File, progress: (Int) -> Unit,
+        out: File, sound: Boolean = false, progress: (Int) -> Unit,
     ) {
         val count = track.frames
         val fps = (count - 1) / maxOf(0.1, end - start)
@@ -318,6 +318,12 @@ class TrackRenderer(private val context: Context, private val camera: Camera = C
             if (!cancelled) writer?.finish()
         } finally {
             writer?.release()
+        }
+        if (sound && !cancelled && i > 0) {
+            // stretch the source time to the saved length, so sound and picture end together
+            val length = i.toDouble() / Math.round(fps).toInt().coerceIn(15, 60)
+            val map = DoubleArray((length * 1000).toInt() + 1) { it / 1000.0 / length * (end - start) }
+            Sound.add(context, uri, start, end, map, out) { cancelled }
         }
     }
 

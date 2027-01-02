@@ -215,6 +215,21 @@ class AppTest {
         android.util.Log.i("BENCH", "per frame ms: flow ${pair / n / 1000000} render ${render / n / 1000000} write ${write / n / 1000000}")
     }
 
+    @Test fun trackingExportHasSoundOnlyWhenOn() {
+        val source = video()
+        Sound.write(source, Pcm(ShortArray(44100) { (8000 * kotlin.math.sin(it * 0.06)).toInt().toShort() }, 44100, 1))
+        var count = 0
+        readUpright(context, Uri.fromFile(source), 0.0, 2.0, 360, { false }) { count++; it.release(); true }
+        val track = Track(count, 640, 360, PointF(160f, 180f), 40f)
+        for (i in 0 until count) track.moves[i] = Move.STILL
+        for (on in listOf(true, false)) {
+            val out = File(context.cacheDir, "track-sound-$on.mp4")
+            TrackRenderer(context).render(Uri.fromFile(source), 0.0, 1.0, 360, track, Track.LOCK, null, out, on) {}
+            assertEquals(1.0, duration(out), 0.15)
+            assertEquals(if (on) "yes" else null, read(out, MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+        }
+    }
+
     private fun shot(name: String) {
         Thread.sleep(2500)
         instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$name.png").close()
@@ -246,6 +261,8 @@ class AppTest {
             Thread.sleep(1000)
             s.onActivity { it.open(3) }
             shot("6_framerate")
+            s.onActivity { it.openSettings() }
+            shot("7_settings")
         }
     }
 }

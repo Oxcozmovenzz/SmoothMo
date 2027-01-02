@@ -17,13 +17,34 @@ import android.widget.TextView
 import kotlin.math.abs
 
 object Theme {
-    val BG = Color.rgb(242, 244, 247)
-    val PANEL = Color.rgb(242, 244, 247)
-    val CARD = Color.WHITE
-    val INK = Color.rgb(17, 21, 28)
-    val DIM = Color.rgb(74, 82, 98)
-    val LINE = Color.rgb(203, 209, 219)
-    val ACCENT = Color.rgb(31, 69, 224)
+    val ACCENT_NAMES = listOf("Blue", "Violet", "Teal", "Pink", "Orange")
+    // the black theme needs brighter accents, with black text on them
+    private val onLight = intArrayOf(0xFF1F45E0.toInt(), 0xFF6D34D6.toInt(), 0xFF00796B.toInt(), 0xFFC2185B.toInt(), 0xFFA84A00.toInt())
+    private val onBlack = intArrayOf(0xFF7C97FF.toInt(), 0xFFB795FF.toInt(), 0xFF4DD0B5.toInt(), 0xFFFF79AB.toInt(), 0xFFFFB454.toInt())
+
+    var BG = 0; private set
+    var CARD = 0; private set
+    var INK = 0; private set
+    var DIM = 0; private set
+    var LINE = 0; private set
+    var FAINT = 0; private set
+    var ACCENT = 0; private set
+    var ON_ACCENT = 0; private set
+    /** Behind the video, dark in both themes. */
+    val SCREEN = Color.rgb(17, 21, 28)
+    val PANEL get() = BG
+
+    fun load(black: Boolean, accent: Int) {
+        BG = if (black) Color.BLACK else Color.rgb(242, 244, 247)
+        CARD = if (black) Color.rgb(22, 24, 29) else Color.WHITE
+        INK = if (black) Color.rgb(240, 243, 248) else Color.rgb(17, 21, 28)
+        DIM = if (black) Color.rgb(160, 168, 184) else Color.rgb(74, 82, 98)
+        LINE = if (black) Color.rgb(52, 57, 68) else Color.rgb(203, 209, 219)
+        FAINT = if (black) Color.rgb(36, 40, 48) else Color.rgb(226, 230, 237)
+        val colors = if (black) onBlack else onLight
+        ACCENT = colors[accent.coerceIn(0, colors.size - 1)]
+        ON_ACCENT = if (black) Color.BLACK else Color.WHITE
+    }
 
     fun rounded(color: Int, radius: Float, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
         setColor(color)
@@ -156,7 +177,7 @@ class TrimView(context: Context, private val changed: (moved: Float) -> Unit) : 
             val x = (b.width - cropW) / 2
             c.drawBitmap(b, Rect(x, 0, x + cropW, b.height), RectF(side + i * w, 0f, side + (i + 1) * w, height.toFloat()), paint)
         }
-        paint.color = Color.argb(190, 242, 244, 247)
+        paint.color = Theme.BG and 0xFFFFFF or (190 shl 24)
         c.drawRect(side, 0f, px(from), height.toFloat(), paint)
         c.drawRect(px(to), 0f, width - side, height.toFloat(), paint)
         paint.color = Theme.ACCENT

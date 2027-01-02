@@ -2,7 +2,6 @@ package com.smoothmo.app
 
 import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Color
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -45,7 +44,7 @@ fun interpolationDialog(context: Context, start: Interpolation, done: (Interpola
         val buttons = listOf(a, b).map { Theme.text(context, it, 12f) }
         fun mark(on: Int) = buttons.forEachIndexed { i, v ->
             v.background = Theme.rounded(if (i == on) Theme.ACCENT else Theme.CARD, 4 * d, px(1), if (i == on) Theme.ACCENT else Theme.LINE)
-            v.setTextColor(if (i == on) Color.WHITE else Theme.INK)
+            v.setTextColor(if (i == on) Theme.ON_ACCENT else Theme.INK)
         }
         buttons.forEachIndexed { i, v ->
             v.setOnClickListener { mark(i); set(i == 1) }
@@ -94,7 +93,7 @@ fun interpolationDialog(context: Context, start: Interpolation, done: (Interpola
     box.addView(Theme.text(context, "Low = ghost        High = noisy", 10f, Theme.DIM))
 
     val dialog = AlertDialog.Builder(context)
-        .setTitle("Smoothing")
+        .setTitle("Optical Flow")
         .setView(ScrollView(context).apply { addView(box) })
         .setPositiveButton("Turn on") { _, _ -> done(s.copy(on = true)) }
         .setNegativeButton("Turn off") { _, _ -> done(s.copy(on = false)) }

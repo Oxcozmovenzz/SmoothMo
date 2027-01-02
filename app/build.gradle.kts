@@ -9,8 +9,8 @@ android {
         applicationId = "com.smoothmo.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "8.0"
+        versionCode = 11
+        versionName = "9.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // the emulator used for testing needs x86_64; the phone build leaves it out
         ndk { abiFilters += if (project.hasProperty("emulator")) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }

@@ -1,11 +1,10 @@
-# SmoothMo
+# Twixter
 A slow-motion and time-remap tool for video editors (Android 10+). Not a full editor.
 
-Three separate tools:
+- **Twixtor:** slow motion with OpenCV optical flow (not the RE:Vision plugin). No sound.
+- **Time Remap:** keyframes, curve editor, optical flow time interpolation. No sound.
+- **Tracking (2D):** track a target, add text or an image, stabilize or lock on. Sound on or off.
+- **Frame Rate:** convert to 30, 60, 90 or 120 fps. Sound on or off.
+- **Settings:** light or black theme, accent colour, starting export quality, sound defaults.
 
-- **Twixtor:** speed %, input frame rate, motion vectors, frame interp, image prep, motion sensitivity (OpenCV optical flow, not the RE:Vision plugin)
-- **Time Remap:** value graph with keyframes and handles, instant playback, frame blending on or off, no optical flow
-- **Tracking (2D):** box a target, track, check the path, then add text, stabilize or lock on
-- Output has no sound
-
-**Install:** open Releases, download `SmoothMo.apk`.
+**Install:** open Releases, download `Twixter.apk`.

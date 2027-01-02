@@ -269,6 +269,8 @@ internal class Reader(
     private val info = MediaCodec.BufferInfo()
     private var inputDone = false
     private var outputDone = false
+    private val planes = Array(3) { ByteArray(0) }
+    private var line = ByteArray(0)
     var width = 0
     var height = 0
     val rotation: Int
@@ -327,13 +329,16 @@ internal class Reader(
             val div = if (n == 0) 1 else 2
             val pw = width / div
             val ph = height / div
-            val data = ByteArray(pw * ph)
-            val row = ByteArray((pw - 1) * p.pixelStride + 1)
+            if (planes[n].size != pw * ph) planes[n] = ByteArray(pw * ph)
+            val data = planes[n]
+            val span = (pw - 1) * p.pixelStride + 1
+            if (line.size < span) line = ByteArray(span)
+            val row = line
             val buf = p.buffer
             for (y in 0 until ph) {
                 buf.position((y + crop.top / div) * p.rowStride + (crop.left / div) * p.pixelStride)
                 if (p.pixelStride == 1) { buf.get(data, y * pw, pw); continue }
-                buf.get(row)
+                buf.get(row, 0, span)
                 for (x in 0 until pw) data[y * pw + x] = row[x * p.pixelStride]
             }
             return Mat(ph, pw, CvType.CV_8UC1).also { it.put(0, 0, data) }
@@ -354,6 +359,8 @@ internal class Writer(out: File, private val w: Int, private val h: Int, private
     private val info = MediaCodec.BufferInfo()
     private var track = -1
     private var frames = 0
+    private val planes = Array(3) { ByteArray(0) }
+    private var line = ByteArray(0)
 
     init {
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
@@ -380,16 +387,25 @@ internal class Writer(out: File, private val w: Int, private val h: Int, private
         val img = encoder.getInputImage(i)!!
         listOf(frame.y, frame.u, frame.v).forEachIndexed { n, m ->
             val p = img.planes[n]
-            val data = ByteArray(m.cols() * m.rows())
+            val cols = m.cols()
+            val step = p.pixelStride
+            if (planes[n].size != cols * m.rows()) planes[n] = ByteArray(cols * m.rows())
+            val data = planes[n]
             m.get(0, 0, data)
             val buf = p.buffer
+            val span = (cols - 1) * step + 1
+            if (line.size < span) line = ByteArray(span)
             for (y in 0 until m.rows()) {
-                if (p.pixelStride == 1) {
-                    buf.position(y * p.rowStride)
-                    buf.put(data, y * m.cols(), m.cols())
-                } else for (x in 0 until m.cols()) {
-                    buf.put(y * p.rowStride + x * p.pixelStride, data[y * m.cols() + x])
+                buf.position(y * p.rowStride)
+                if (step == 1) {
+                    buf.put(data, y * cols, cols)
+                    continue
                 }
+                // U and V share a row on many phones: copy it out, fill every other byte, copy it back
+                buf.get(line, 0, span)
+                for (x in 0 until cols) line[x * step] = data[y * cols + x]
+                buf.position(y * p.rowStride)
+                buf.put(line, 0, span)
             }
         }
         encoder.queueInputBuffer(i, 0, w * h * 3 / 2, index * 1_000_000L / fps, 0)

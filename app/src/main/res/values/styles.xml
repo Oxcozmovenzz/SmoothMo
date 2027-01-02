@@ -3,6 +3,40 @@
         <item name="android:colorAccent">#1F45E0</item>
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar" tools:targetApi="27" xmlns:tools="http://schemas.android.com/tools">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="Twixter.Black" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#7C97FF</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+    <style name="Light0">
+        <item name="android:colorAccent">#1F45E0</item>
+    </style>
+    <style name="Light1">
+        <item name="android:colorAccent">#6D34D6</item>
+    </style>
+    <style name="Light2">
+        <item name="android:colorAccent">#00796B</item>
+    </style>
+    <style name="Light3">
+        <item name="android:colorAccent">#C2185B</item>
+    </style>
+    <style name="Light4">
+        <item name="android:colorAccent">#A84A00</item>
+    </style>
+    <style name="Black0">
+        <item name="android:colorAccent">#7C97FF</item>
+    </style>
+    <style name="Black1">
+        <item name="android:colorAccent">#B795FF</item>
+    </style>
+    <style name="Black2">
+        <item name="android:colorAccent">#4DD0B5</item>
+    </style>
+    <style name="Black3">
+        <item name="android:colorAccent">#FF79AB</item>
+    </style>
+    <style name="Black4">
+        <item name="android:colorAccent">#FFB454</item>
     </style>
 </resources>

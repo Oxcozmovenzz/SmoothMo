@@ -18,9 +18,9 @@ import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private val BLUE = Theme.ACCENT
-private val INK = Theme.INK
-private val FAINT = Color.rgb(226, 230, 237)
+private val BLUE get() = Theme.ACCENT
+private val INK get() = Theme.INK
+private val FAINT get() = Theme.FAINT
 
 /**
  * The mobile time remap workflow: a Time Remap panel (value, keyframe strip, time interpolation),
@@ -92,8 +92,8 @@ class RemapEditor(
     private val pasteGraph = button("Paste curve") { copiedGraph?.let { setEase(it) } }
     private val keyTools = line()
     private val ruler = Ruler(context)
-    private val bubble = Theme.text(context, "", 14f, Color.WHITE).apply {
-        background = Theme.rounded(INK, 4 * d)
+    private val bubble = Theme.text(context, "", 14f, Theme.ON_ACCENT).apply {
+        background = Theme.rounded(BLUE, 4 * d)
         setPadding(px(22), px(12), px(22), px(12))
         visibility = View.GONE
     }
@@ -301,10 +301,10 @@ class RemapEditor(
         override fun onDraw(c: Canvas) {
             val mid = height / 2f
             paint.style = Paint.Style.FILL
-            paint.color = INK
+            paint.color = BLUE
             c.drawRoundRect(0f, 4 * d, 32 * d, height - 4 * d, 4 * d, 4 * d, paint)
-            c.stroke(10 * d, mid, 22 * d, mid, Color.WHITE, 2f)
-            c.stroke(16 * d, mid - 6 * d, 16 * d, mid + 6 * d, Color.WHITE, 2f)
+            c.stroke(10 * d, mid, 22 * d, mid, Theme.ON_ACCENT, 2f)
+            c.stroke(16 * d, mid - 6 * d, 16 * d, mid + 6 * d, Theme.ON_ACCENT, 2f)
             c.stroke(left(), mid, width - 14 * d, mid, Theme.LINE, 2f)
             if (curve) {
                 val i = remap.segment(playhead)
@@ -447,25 +447,34 @@ class RemapEditor(
     /** The output timeline: start, middle and end timecodes and the playhead. Drag to scrub. */
     private inner class Ruler(c: Context) : View(c) {
         private fun x(t: Float) = 14 * d + t * (width - 28 * d)
+        private var lines = FloatArray(0)
+        private var linesFor: Remap? = null
+
+        private fun frameLines(): FloatArray {
+            if (linesFor === remap) return lines
+            val found = ArrayList<Float>().apply { add(0f) }
+            var passed = 0f
+            var before = remap.valueAt(0f)
+            for (n in 1..600) {
+                val v = remap.valueAt(n / 600f)
+                passed += abs(v - before)
+                before = v
+                if (passed >= 1f / 40) {
+                    passed %= 1f / 40
+                    found.add(n / 600f)
+                }
+            }
+            linesFor = remap
+            lines = found.toFloatArray()
+            return lines
+        }
 
         override fun onDraw(c: Canvas) {
             paint.style = Paint.Style.FILL
             paint.color = Theme.CARD
             c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 4 * d, 4 * d, paint)
             // one line for each equal step of source video: close lines are fast, wide gaps are slow
-            var passed = 0f
-            var before = remap.valueAt(0f)
-            c.stroke(x(0f), 24 * d, x(0f), height - 14 * d, INK, 2f)
-            for (n in 1..600) {
-                val t = n / 600f
-                val v = remap.valueAt(t)
-                passed += abs(v - before)
-                before = v
-                if (passed >= 1f / 40) {
-                    passed %= 1f / 40
-                    c.stroke(x(t), 24 * d, x(t), height - 14 * d, INK, 2f)
-                }
-            }
+            for (t in frameLines()) c.stroke(x(t), 24 * d, x(t), height - 14 * d, INK, 2f)
             paint.style = Paint.Style.FILL
             paint.color = Theme.DIM
             paint.textSize = 11 * d
