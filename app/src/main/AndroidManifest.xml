@@ -3,7 +3,7 @@
         android:label="Twixter"
         android:icon="@mipmap/ic_launcher"
         android:largeHeap="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Twixter">
         <activity
             android:name=".MainActivity"
             android:exported="true"

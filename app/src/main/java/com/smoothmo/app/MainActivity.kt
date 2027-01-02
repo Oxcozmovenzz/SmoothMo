@@ -111,9 +111,10 @@ class MainActivity : Activity() {
     private fun LinearLayout.put(v: View, w: Int = MATCH_PARENT, h: Int = WRAP_CONTENT, weight: Float = 0f, margin: Int = 0) =
         addView(v, LinearLayout.LayoutParams(w, h, weight).apply { setMargins(margin, margin, margin, margin) })
 
-    private fun pill(text: String, onClick: (TextView) -> Unit) = Theme.text(this, text, 12f).apply {
-        background = Theme.rounded(Theme.CARD, 10 * d)
-        setPadding(px(12), px(9), px(12), px(9))
+    private fun pill(text: String, onClick: (TextView) -> Unit) = Theme.text(this, text, 13f).apply {
+        background = Theme.rounded(Theme.CARD, 4 * d, px(1), Theme.LINE)
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        setPadding(px(12), px(11), px(12), px(11))
         setOnClickListener { onClick(this) }
     }
 
@@ -125,10 +126,11 @@ class MainActivity : Activity() {
         val line = row()
         val views = ArrayList<TextView>()
         fun mark(n: Int) = views.forEachIndexed { i, v ->
-            v.background = Theme.rounded(Theme.CARD, 10 * d, if (i == n) px(2) else 0, Theme.ACCENT)
+            v.background = Theme.rounded(if (i == n) Theme.ACCENT else Theme.CARD, 4 * d, px(1), if (i == n) Theme.ACCENT else Theme.LINE)
+            v.setTextColor(if (i == n) Color.WHITE else Theme.INK)
         }
         names.forEachIndexed { i, name ->
-            val v = pill(name) { mark(i); pick(i) }.apply { textSize = 11f; setPadding(0, px(9), 0, px(9)) }
+            val v = pill(name) { mark(i); pick(i) }.apply { textSize = 11f; setPadding(0, px(11), 0, px(11)) }
             views.add(v)
             line.put(v, 0, weight = 1f, margin = px(2))
         }
@@ -160,28 +162,36 @@ class MainActivity : Activity() {
         if (!OpenCVLoader.initLocal()) toast("OpenCV failed to load on this phone")
     }
 
+    private fun bold(t: TextView) = t.apply { typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.START }
+
     private fun buildHome(): View {
-        val p = column().apply { setPadding(px(18), px(40), px(18), px(18)) }
-        p.put(Theme.text(this, "Twixter", 30f).apply { gravity = Gravity.START })
-        p.put(Theme.text(this, "Tools for editors", 13f, Theme.DIM).apply { gravity = Gravity.START })
+        val p = column().apply { setPadding(px(16), px(32), px(16), px(16)) }
+        p.put(bold(Theme.text(this, "Twixter", 44f)))
+        p.put(Theme.text(this, "Tools for editors", 14f, Theme.DIM).apply { gravity = Gravity.START })
+        p.addView(FrameStrip(this), LinearLayout.LayoutParams(MATCH_PARENT, px(56)).apply { topMargin = px(20); bottomMargin = px(20) })
         val tools = listOf(
-            Triple("smooth", "Twixtor", "Smooth slow motion with optical flow"),
-            Triple("remap", "Time Remap", "Keyframes, curve editor, time interpolation"),
-            Triple("track", "Tracking", "Track a target, add text, stabilize"),
-            Triple("clip", "Frame Rate", "Turn 24 fps into smooth 30, 60, 90 or 120"),
+            "Twixtor" to "Smooth slow motion with optical flow",
+            "Time Remap" to "Keyframes, curves, time interpolation",
+            "Tracking" to "Track a target, add text, stabilize",
+            "Frame Rate" to "Turn 24 fps into smooth 30, 60, 90 or 120",
         )
-        tools.forEachIndexed { i, (icon, name, about) ->
-            val card = row().apply {
-                background = Theme.rounded(Theme.PANEL, 16 * d)
-                setPadding(px(18), px(22), px(18), px(22))
+        var line = row()
+        tools.forEachIndexed { i, (name, about) ->
+            if (i % 2 == 0) {
+                line = row()
+                p.put(line, h = 0, weight = 1f)
+            }
+            val card = column().apply {
+                background = Theme.rounded(if (i == 0) Theme.ACCENT else Theme.CARD, 4 * d)
+                setPadding(px(14), px(14), px(14), px(14))
                 setOnClickListener { open(i) }
             }
-            card.put(IconView(this, icon).apply { tint = Theme.ACCENT }, px(40), px(40))
-            val text = column().apply { setPadding(px(16), 0, 0, 0) }
-            text.put(Theme.text(this, name, 18f).apply { gravity = Gravity.START })
-            text.put(Theme.text(this, about, 12f, Theme.DIM).apply { gravity = Gravity.START })
-            card.put(text, 0, weight = 1f)
-            p.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(16) })
+            val ink = if (i == 0) Color.WHITE else Theme.INK
+            card.put(FrameStrip(this, ink, floatArrayOf(0.5f, 0.85f, 0.15f, 2f)[i]), h = px(22))
+            card.put(View(this), h = 0, weight = 1f)
+            card.put(bold(Theme.text(this, name, 19f, ink)))
+            card.put(Theme.text(this, about, 12f, if (i == 0) Color.WHITE else Theme.DIM).apply { gravity = Gravity.START })
+            line.put(card, 0, MATCH_PARENT, 1f, px(4))
         }
         return p
     }
@@ -190,21 +200,23 @@ class MainActivity : Activity() {
         val root = column()
         val top = row().apply { setPadding(px(12), px(8), px(12), px(8)) }
         top.put(IconView(this, "close").apply { setOnClickListener { open(HOME) } }, px(32), px(32))
-        heading = Theme.text(this, "", 16f).apply { gravity = Gravity.START; setPadding(px(10), 0, 0, 0) }
+        heading = bold(Theme.text(this, "", 20f)).apply { setPadding(px(10), 0, 0, 0) }
         top.put(heading, 0, weight = 1f)
         quality = pill("") { qualityMenu(it) }
         showQuality()
         top.put(quality, WRAP_CONTENT)
         val export = pill("Export") { export() }.apply {
-            setTextColor(Color.BLACK)
+            setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(196, 214, 255), Color.rgb(170, 250, 244))).apply { cornerRadius = 10 * d }
+            background = Theme.rounded(Theme.ACCENT, 4 * d)
         }
         top.addView(export, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = px(8) })
         root.put(top)
 
-        val screen = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val screen = FrameLayout(this).apply {
+            background = Theme.rounded(Theme.INK, 4 * d)
+            clipToOutline = true
+        }
         video = VideoView(this)
         preview = PreviewView(this).also { it.camera = camera }
         overlay = column().apply {
@@ -213,13 +225,14 @@ class MainActivity : Activity() {
             isClickable = true
             visibility = View.GONE
         }
-        percent = Theme.text(this, "", 26f)
+        percent = Theme.text(this, "", 26f, Color.WHITE)
         overlay.put(percent)
         overlay.put(pill("Cancel") { cancelAll() }, WRAP_CONTENT, margin = px(14))
         screen.addView(video, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
         screen.addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         screen.addView(overlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.put(screen, h = 0, weight = 1f)
+        screen.setPadding(px(4), px(4), px(4), px(4))
+        root.addView(screen, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(px(12), 0, px(12), 0) })
         video.setOnPreparedListener { it.isLooping = true; video.start() }
         preview.setOnClickListener { if (source == null) pickVideo() }
 
@@ -299,7 +312,7 @@ class MainActivity : Activity() {
         controls.visibility = if (curve) View.GONE else View.VISIBLE
         // no layout params yet while the screen is still being built
         val size = holder.layoutParams ?: return
-        size.height = px(if (curve) 420 else 330)
+        size.height = px(if (curve) 450 else 330)
         holder.layoutParams = size
     }
 
@@ -323,13 +336,13 @@ class MainActivity : Activity() {
         val p = column().apply { setPadding(px(10), px(8), px(10), px(8)) }
         trackStatus = caption(p, "")
         val transport = row()
+        timeline = TimelineView(this) { seek(it) }
+        p.put(timeline, h = px(70), margin = px(4))
         transport.put(pill("|◀") { seek(0) }, 0, weight = 1f, margin = px(2))
         transport.put(pill("◀ 1") { seek(timeline.index - 1) }, 0, weight = 1f, margin = px(2))
         transport.put(pill("1 ▶") { seek(timeline.index + 1) }, 0, weight = 1f, margin = px(2))
         transport.put(pill("▶|") { seek(Int.MAX_VALUE) }, 0, weight = 1f, margin = px(2))
         p.put(transport)
-        timeline = TimelineView(this) { seek(it) }
-        p.put(timeline, h = px(70), margin = px(4))
         val actions = row()
         actions.put(pill("⚙") { trackSettings() }, 0, weight = 1f, margin = px(2))
         actions.put(pill("→") {
@@ -337,9 +350,9 @@ class MainActivity : Activity() {
             it.text = if (backwards) "←" else "→"
         }, 0, weight = 1f, margin = px(2))
         trackButton = pill("Track") { toggleTracking() }.apply {
-            setTextColor(Color.BLACK)
+            setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = Theme.rounded(Color.WHITE, 10 * d)
+            background = Theme.rounded(Theme.ACCENT, 4 * d)
         }
         actions.put(trackButton, 0, weight = 2f, margin = px(2))
         p.put(actions)
@@ -348,7 +361,7 @@ class MainActivity : Activity() {
             "Connect" to { connect() }, "Adjust" to { adjust() }, "Tiles" to { openTiles() },
             "Delete" to { preview.sticker = null; preview.mode = Track.STICKER; preview.invalidate() },
             "Clear" to { clearTrack() },
-        )) tools.put(pill(name) { action() }, 0, weight = 1f, margin = px(2))
+        )) tools.put(pill(name) { action() }.apply { textSize = 11f; setPadding(0, px(11), 0, px(11)) }, 0, weight = 1f, margin = px(2))
         p.put(tools, margin = px(4))
         caption(p, "Drag the circle onto a clear detail. The bar under it resizes. Dragging on a tracked frame corrects it.")
         return ScrollView(this).apply { addView(p) }

@@ -18,12 +18,9 @@ import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private val BLUE = Color.rgb(56, 143, 230)
-private val RED = Color.rgb(237, 28, 56)
-private val ORANGE = Color.rgb(247, 162, 59)
-private val YELLOW = Color.rgb(255, 220, 50)
-private val ROW = Color.rgb(30, 36, 36)
-private val HEAD = Color.rgb(78, 84, 85)
+private val BLUE = Theme.ACCENT
+private val INK = Theme.INK
+private val FAINT = Color.rgb(226, 230, 237)
 
 /**
  * The mobile time remap workflow: a Time Remap panel (value, keyframe strip, time interpolation),
@@ -57,43 +54,46 @@ class RemapEditor(
     private fun keyAt() = remap.keys.indices.filter { abs(remap.keys[it].t - playhead) < 0.012f }
         .minByOrNull { abs(remap.keys[it].t - playhead) } ?: -1
 
-    private fun icon(s: String, size: Float = 18f, tap: () -> Unit) = Theme.text(context, s, size).apply {
-        setPadding(px(10), 0, px(10), 0)
+    /** A labelled outline button. */
+    private fun button(s: String, tap: () -> Unit) = Theme.text(context, s, 13f).apply {
+        background = Theme.rounded(Theme.CARD, 4 * d, px(1), Theme.LINE)
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        setPadding(px(6), 0, px(6), 0)
         setOnClickListener { tap() }
     }
 
-    private fun line(color: Int) = LinearLayout(context).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(color)
-    }
+    private fun line() = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
 
     private fun label(s: String, size: Float = 13f) = Theme.text(context, s, size).apply {
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        setPadding(px(12), 0, 0, 0)
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        setPadding(px(4), 0, 0, 0)
     }
 
-    private val title = Theme.text(context, "Time Remap", 14f)
-    private val back = icon("←", 20f) { showCurve(false) }
-    private val more = icon("≡", 22f) {}
-    private val head = line(HEAD)
-    private val rowName = label("Time Remap")
-    private val curveButton = icon("∿", 22f) { showCurve(true) }
-    private val copyButton = icon("⧉") { copy() }
-    private val pasteButton = icon("📋", 15f) { paste() }
-    private val deleteButton = icon("🗑", 15f) { delete() }
-    private val value = Theme.text(context, "", 15f, BLUE).apply { setPadding(px(12), 0, px(12), 0) }
+    private val title = label("Keyframes", 16f)
+    private val back = button("Done") { showCurve(false) }
+    private val more = button("Options") {}
+    private val head = line()
+    private val rowName = label("")
+    private val curveButton = button("Curves") { showCurve(true) }
+    private val copyButton = button("Copy") { copy() }
+    private val pasteButton = button("Paste") { paste() }
+    private val deleteButton = button("Delete") { delete() }
+    private val value = Theme.text(context, "", 16f, BLUE).apply {
+        typeface = android.graphics.Typeface.MONOSPACE
+        setPadding(px(12), 0, px(4), 0)
+    }
     private val strip = Strip(context)
-    private val interpRow = line(ROW)
+    private val interpRow = line()
     private val interpValue = Theme.text(context, "Off", 14f, BLUE)
     private val graph = Graph(context)
-    private val shapes = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val graphRow = LinearLayout(context)
-    private val graphTools = line(ROW)
-    private val pasteGraph = icon("Paste graph", 12f) { copiedGraph?.let { setEase(it) } }
-    private val space = View(context)
+    private val shapes = LinearLayout(context)
+    private val graphTools = line()
+    private val pasteGraph = button("Paste curve") { copiedGraph?.let { setEase(it) } }
+    private val keyTools = line()
     private val ruler = Ruler(context)
-    private val bubble = Theme.text(context, "", 14f).apply {
-        background = Theme.rounded(ORANGE, 10 * d)
+    private val bubble = Theme.text(context, "", 14f, Color.WHITE).apply {
+        background = Theme.rounded(INK, 4 * d)
         setPadding(px(22), px(12), px(22), px(12))
         visibility = View.GONE
     }
@@ -102,41 +102,49 @@ class RemapEditor(
         addView(v, LinearLayout.LayoutParams(w, h, weight))
 
     init {
-        val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        head.add(back, WRAP_CONTENT, MATCH_PARENT)
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(12), px(4), px(12), px(6))
+        }
+        fun LinearLayout.spaced(v: View, w: Int, weight: Float = 0f) =
+            addView(v, LinearLayout.LayoutParams(w, px(40), weight).apply { setMargins(px(3), 0, px(3), 0) })
+
         head.add(title, 0, MATCH_PARENT, 1f)
-        head.add(more, WRAP_CONTENT, MATCH_PARENT)
+        head.spaced(back, px(84))
+        head.spaced(more, px(84))
         more.setOnClickListener { menu(it) }
-        column.add(head, MATCH_PARENT, px(34))
+        column.add(head, MATCH_PARENT, px(44))
 
-        val row = line(ROW)
+        val row = line()
         row.add(rowName, 0, MATCH_PARENT, 1f)
-        for (b in listOf(curveButton, copyButton, pasteButton, deleteButton)) row.add(b, WRAP_CONTENT, MATCH_PARENT)
         row.add(value, WRAP_CONTENT, MATCH_PARENT)
-        column.add(row, MATCH_PARENT, px(40))
-        column.add(strip, MATCH_PARENT, px(36))
+        column.add(row, MATCH_PARENT, px(32))
+        column.add(strip, MATCH_PARENT, px(40))
 
+        column.add(graph, MATCH_PARENT, 0, 1f)
+        for ((_, ease) in SHAPES) shapes.add(Shape(context, ease), 0, MATCH_PARENT, 1f)
+        column.add(shapes, MATCH_PARENT, px(52))
+
+        val copyGraph = button("Copy curve") {
+            copiedGraph = remap.keys[remap.segment(playhead)].ease
+            refresh()
+        }
+        val flipGraph = button("Flip curve") { setEase(remap.keys[remap.segment(playhead)].ease.flipped()) }
+        for (b in listOf(copyGraph, pasteGraph, flipGraph)) graphTools.spaced(b, 0, 1f)
+        column.add(graphTools, MATCH_PARENT, px(48))
+
+        for (b in listOf(curveButton, copyButton, pasteButton, deleteButton)) keyTools.spaced(b, 0, 1f)
+        column.add(keyTools, MATCH_PARENT, px(48))
+
+        interpRow.background = Theme.rounded(Theme.CARD, 4 * d)
+        interpRow.setPadding(px(8), 0, 0, 0)
         interpRow.add(label("Time Interpolation"), 0, MATCH_PARENT, 1f)
         interpValue.setPadding(px(12), 0, px(16), 0)
         interpRow.add(interpValue, WRAP_CONTENT, MATCH_PARENT)
         interpRow.setOnClickListener { interpolation() }
-        column.add(interpRow, MATCH_PARENT, px(40))
-        column.add(space, MATCH_PARENT, 0, 1f)
+        column.add(interpRow, MATCH_PARENT, px(44))
 
-        for ((_, ease) in SHAPES) shapes.add(Shape(context, ease), MATCH_PARENT, 0, 1f)
-        graphRow.add(shapes, px(40), MATCH_PARENT)
-        graphRow.add(graph, 0, MATCH_PARENT, 1f)
-        column.add(graphRow, MATCH_PARENT, 0, 1f)
-
-        val copyGraph = icon("Copy graph", 12f) {
-            copiedGraph = remap.keys[remap.segment(playhead)].ease
-            refresh()
-        }
-        val flipGraph = icon("Flip graph", 12f) { setEase(remap.keys[remap.segment(playhead)].ease.flipped()) }
-        for (b in listOf(copyGraph, pasteGraph, flipGraph)) graphTools.add(b, 0, MATCH_PARENT, 1f)
-        column.add(graphTools, MATCH_PARENT, px(34))
-
-        column.add(ruler, MATCH_PARENT, px(46))
+        column.add(ruler, MATCH_PARENT, px(70))
         addView(column, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(bubble, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
 
@@ -174,13 +182,13 @@ class RemapEditor(
 
     fun showCurve(on: Boolean) {
         curve = on
-        head.setBackgroundColor(if (on) RED else HEAD)
-        title.text = if (on) "Curve Editor" else "Time Remap"
+        title.text = if (on) "Curves" else "Keyframes"
         back.visibility = if (on) View.VISIBLE else View.GONE
-        more.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        more.visibility = if (on) View.GONE else View.VISIBLE
         interpRow.visibility = if (on) View.GONE else View.VISIBLE
-        space.visibility = if (on) View.GONE else View.VISIBLE
-        graphRow.visibility = if (on) View.VISIBLE else View.GONE
+        keyTools.visibility = if (on) View.GONE else View.VISIBLE
+        graph.visibility = if (on) View.VISIBLE else View.GONE
+        shapes.visibility = if (on) View.VISIBLE else View.GONE
         graphTools.visibility = if (on) View.VISIBLE else View.GONE
         curveMode(on)
         refresh()
@@ -188,15 +196,21 @@ class RemapEditor(
 
     val inCurve get() = curve
 
+    /** How fast the source plays at the playhead, in percent. Negative means backwards. */
+    private fun speedAt(): Int {
+        val a = (playhead - 0.005f).coerceIn(0f, 0.99f)
+        return Math.round((remap.valueAt(a + 0.01f) - remap.valueAt(a)) / 0.01f / remap.length * 100)
+    }
+
     private fun refresh() {
         val on = keyAt()
-        val keyIcons = if (on >= 0 && !curve) View.VISIBLE else View.GONE
-        curveButton.visibility = keyIcons
-        copyButton.visibility = keyIcons
-        pasteButton.visibility = if (copied != null && !curve) View.VISIBLE else View.GONE
-        deleteButton.visibility = if (on > 0 && on < remap.keys.size - 1 && !curve) View.VISIBLE else View.GONE
-        pasteGraph.alpha = if (copiedGraph == null) 0.35f else 1f
-        rowName.visibility = if (on >= 0 && !curve) View.INVISIBLE else View.VISIBLE
+        fun show(v: View, yes: Boolean) { v.isEnabled = yes; v.alpha = if (yes) 1f else 0.35f }
+        show(curveButton, on >= 0)
+        show(copyButton, on >= 0)
+        show(pasteButton, copied != null)
+        show(deleteButton, on > 0 && on < remap.keys.size - 1)
+        show(pasteGraph, copiedGraph != null)
+        rowName.text = "Speed here: ${speedAt()}%"
         value.text = Theme.time(remap.valueAt(playhead) * clipSeconds)
         strip.invalidate()
         graph.invalidate()
@@ -269,15 +283,13 @@ class RemapEditor(
         drawLine(x1, y1, x2, y2, paint)
     }
 
-    private fun Canvas.diamond(x: Float, y: Float, r: Float, color: Int) {
+    private fun Canvas.dot(x: Float, y: Float, r: Float, color: Int) {
         paint.style = Paint.Style.FILL
         paint.color = color
-        val p = Path()
-        p.moveTo(x, y - r); p.lineTo(x + r, y); p.lineTo(x, y + r); p.lineTo(x - r, y); p.close()
-        drawPath(p, paint)
+        drawCircle(x, y, r, paint)
     }
 
-    /** The "+" button and every keyframe as a diamond. Tap one to jump to it, drag it to retime it. */
+    /** The "+" button and every keyframe as a dot. Tap one to jump to it, drag it to retime it. */
     private inner class Strip(c: Context) : View(c) {
         private var dragged = -1
         private var downX = 0f
@@ -287,22 +299,20 @@ class RemapEditor(
         private fun t(x: Float) = ((x - left()) / (width - left() - 14 * d)).coerceIn(0f, 1f)
 
         override fun onDraw(c: Canvas) {
-            c.drawColor(Color.rgb(22, 24, 24))
             val mid = height / 2f
             paint.style = Paint.Style.FILL
-            paint.color = BLUE
-            c.drawRect(0f, 0f, 30 * d, height.toFloat(), paint)
-            c.stroke(9 * d, mid, 21 * d, mid, Color.WHITE, 2f)
-            c.stroke(15 * d, mid - 6 * d, 15 * d, mid + 6 * d, Color.WHITE, 2f)
+            paint.color = INK
+            c.drawRoundRect(0f, 4 * d, 32 * d, height - 4 * d, 4 * d, 4 * d, paint)
+            c.stroke(10 * d, mid, 22 * d, mid, Color.WHITE, 2f)
+            c.stroke(16 * d, mid - 6 * d, 16 * d, mid + 6 * d, Color.WHITE, 2f)
+            c.stroke(left(), mid, width - 14 * d, mid, Theme.LINE, 2f)
             if (curve) {
                 val i = remap.segment(playhead)
-                paint.pathEffect = DashPathEffect(floatArrayOf(6 * d, 5 * d), 0f)
-                c.stroke(x(remap.keys[i].t), mid, x(remap.keys[i + 1].t), mid, Color.WHITE)
-                paint.pathEffect = null
+                c.stroke(x(remap.keys[i].t), mid, x(remap.keys[i + 1].t), mid, BLUE, 4f)
             }
             c.stroke(x(playhead), 0f, x(playhead), height.toFloat(), BLUE, 1.5f)
             val on = keyAt()
-            remap.keys.forEachIndexed { i, k -> c.diamond(x(k.t), mid, 7 * d, if (i == on) YELLOW else Color.GRAY) }
+            remap.keys.forEachIndexed { i, k -> c.dot(x(k.t), mid, 8 * d, if (i == on) BLUE else INK) }
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -347,34 +357,36 @@ class RemapEditor(
         private fun gy(y: Float) = top() + (1 - y) * h()
 
         override fun onDraw(c: Canvas) {
-            c.drawColor(Color.rgb(38, 38, 38))
+            paint.style = Paint.Style.FILL
+            paint.color = Theme.CARD
+            c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 4 * d, 4 * d, paint)
             val i = remap.segment(playhead)
             val a = remap.keys[i]
             val b = remap.keys[i + 1]
             val e = a.ease
             for (n in 0..10) {
-                val color = if (n == 0 || n == 10) Color.rgb(110, 110, 110) else Color.rgb(48, 48, 48)
+                val color = if (n == 0 || n == 10) Theme.LINE else FAINT
                 c.stroke(gx(n / 10f), gy(0f), gx(n / 10f), gy(1f), color)
                 c.stroke(gx(0f), gy(n / 10f), gx(1f), gy(n / 10f), color)
             }
             val at = ((playhead - a.t) / (b.t - a.t)).coerceIn(0f, 1f)
-            c.stroke(gx(at), gy(0f), gx(at), gy(1f), BLUE, 1.5f)
+            c.stroke(gx(at), gy(0f), gx(at), gy(1f), INK, 1.5f)
             val path = Path()
             for (n in 0..100) {
                 val p = n / 100f
                 if (n == 0) path.moveTo(gx(p), gy(e.at(p))) else path.lineTo(gx(p), gy(e.at(p)))
             }
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.5f * d
-            paint.color = Color.WHITE
+            paint.strokeWidth = 4 * d
+            paint.color = BLUE
             c.drawPath(path, paint)
-            c.stroke(gx(0f), gy(0f), gx(e.x1), gy(e.y1), YELLOW, 1.5f)
-            c.stroke(gx(1f), gy(1f), gx(e.x2), gy(e.y2), YELLOW, 1.5f)
+            c.stroke(gx(0f), gy(0f), gx(e.x1), gy(e.y1), INK, 1.5f)
+            c.stroke(gx(1f), gy(1f), gx(e.x2), gy(e.y2), INK, 1.5f)
             paint.style = Paint.Style.FILL
-            paint.color = Color.GRAY
+            paint.color = Theme.DIM
             c.drawCircle(gx(0f), gy(0f), 4 * d, paint)
             c.drawCircle(gx(1f), gy(1f), 4 * d, paint)
-            paint.color = Color.WHITE
+            paint.color = INK
             c.drawCircle(gx(e.x1), gy(e.y1), 7 * d, paint)
             c.drawCircle(gx(e.x2), gy(e.y2), 7 * d, paint)
             paint.textSize = 10 * d
@@ -408,16 +420,15 @@ class RemapEditor(
         init { setOnClickListener { setEase(ease) } }
 
         override fun onDraw(c: Canvas) {
-            c.drawColor(Color.rgb(38, 38, 38))
-            val s = minOf(width, height) - 8 * d
+                        val s = minOf(width, height) - 16 * d
             val x = (width - s) / 2
             val y = (height - s) / 2
             val picked = remap.keys[remap.segment(playhead)].ease == ease
             if (picked) {
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = d
+                paint.strokeWidth = 2 * d
                 paint.color = BLUE
-                c.drawRect(x - 2 * d, y - 2 * d, x + s + 2 * d, y + s + 2 * d, paint)
+                c.drawRoundRect(x - 6 * d, y - 6 * d, x + s + 6 * d, y + s + 6 * d, 4 * d, 4 * d, paint)
             }
             val path = Path()
             for (n in 0..24) {
@@ -428,7 +439,7 @@ class RemapEditor(
             }
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.5f * d
-            paint.color = if (picked) BLUE else Color.WHITE
+            paint.color = if (picked) BLUE else INK
             c.drawPath(path, paint)
         }
     }
@@ -439,21 +450,34 @@ class RemapEditor(
 
         override fun onDraw(c: Canvas) {
             paint.style = Paint.Style.FILL
-            paint.color = Color.rgb(80, 98, 32)
-            c.drawRect(x(0f), 6 * d, x(1f), height - 4 * d, paint)
-            for (n in 0..10) c.stroke(x(n / 10f), height - 12 * d, x(n / 10f), height - 4 * d, Color.LTGRAY)
+            paint.color = Theme.CARD
+            c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 4 * d, 4 * d, paint)
+            // one line for each equal step of source video: close lines are fast, wide gaps are slow
+            var passed = 0f
+            var before = remap.valueAt(0f)
+            c.stroke(x(0f), 24 * d, x(0f), height - 14 * d, INK, 2f)
+            for (n in 1..600) {
+                val t = n / 600f
+                val v = remap.valueAt(t)
+                passed += abs(v - before)
+                before = v
+                if (passed >= 1f / 40) {
+                    passed %= 1f / 40
+                    c.stroke(x(t), 24 * d, x(t), height - 14 * d, INK, 2f)
+                }
+            }
             paint.style = Paint.Style.FILL
-            paint.color = Color.WHITE
-            paint.textSize = 10 * d
+            paint.color = Theme.DIM
+            paint.textSize = 11 * d
             val total = remap.length * clipSeconds
             for ((t, align) in listOf(0f to Paint.Align.LEFT, 0.5f to Paint.Align.CENTER, 1f to Paint.Align.RIGHT)) {
                 paint.textAlign = align
-                c.drawText(Theme.time(t * total), x(t), 25 * d, paint)
+                c.drawText(Theme.time(t * total), x(t), 16 * d, paint)
             }
             paint.textAlign = Paint.Align.LEFT
-            for (k in remap.keys) c.diamond(x(k.t), height - 8 * d, 4 * d, Color.rgb(150, 120, 255))
-            c.stroke(x(playhead), 4 * d, x(playhead), height - 2 * d, Color.WHITE, 2f)
-            c.diamond(x(playhead), 6 * d, 6 * d, Color.WHITE)
+            for (k in remap.keys) c.dot(x(k.t), height - 7 * d, 4 * d, BLUE)
+            c.stroke(x(playhead), 20 * d, x(playhead), height - 10 * d, BLUE, 3f)
+            c.dot(x(playhead), 22 * d, 5 * d, BLUE)
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {

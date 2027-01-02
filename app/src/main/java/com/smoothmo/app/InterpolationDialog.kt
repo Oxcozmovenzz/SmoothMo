@@ -8,8 +8,6 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import kotlin.math.roundToInt
@@ -43,14 +41,17 @@ fun interpolationDialog(context: Context, start: Interpolation, done: (Interpola
     }
 
     fun pick(name: String, a: String, b: String, second: Boolean, into: LinearLayout = box, set: (Boolean) -> Unit) {
-        val group = RadioGroup(context).apply { orientation = RadioGroup.HORIZONTAL }
-        val buttons = listOf(a, b).map {
-            RadioButton(context).apply { text = it; textSize = 12f; setTextColor(Color.WHITE); id = View.generateViewId() }
+        val line = row(name, into)
+        val buttons = listOf(a, b).map { Theme.text(context, it, 12f) }
+        fun mark(on: Int) = buttons.forEachIndexed { i, v ->
+            v.background = Theme.rounded(if (i == on) Theme.ACCENT else Theme.CARD, 4 * d, px(1), if (i == on) Theme.ACCENT else Theme.LINE)
+            v.setTextColor(if (i == on) Color.WHITE else Theme.INK)
         }
-        buttons.forEach { group.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
-        group.check(buttons[if (second) 1 else 0].id)
-        group.setOnCheckedChangeListener { _, id -> set(id == buttons[1].id) }
-        row(name, into).addView(group, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        buttons.forEachIndexed { i, v ->
+            v.setOnClickListener { mark(i); set(i == 1) }
+            line.addView(v, LinearLayout.LayoutParams(0, px(34), 1f).apply { marginStart = px(4) })
+        }
+        mark(if (second) 1 else 0)
     }
 
     fun slide(name: String, value: Float, min: Float, max: Float, into: LinearLayout = box, set: (Float) -> Unit) {
@@ -92,10 +93,11 @@ fun interpolationDialog(context: Context, start: Interpolation, done: (Interpola
     slide("Motion Sensitivity", s.sensitivity, 0.1f, 1f) { s = s.copy(sensitivity = it) }
     box.addView(Theme.text(context, "Low = ghost        High = noisy", 10f, Theme.DIM))
 
-    AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-        .setTitle("Optical Flow")
+    val dialog = AlertDialog.Builder(context)
+        .setTitle("Smoothing")
         .setView(ScrollView(context).apply { addView(box) })
-        .setPositiveButton("Enable") { _, _ -> done(s.copy(on = true)) }
-        .setNegativeButton("Disable") { _, _ -> done(s.copy(on = false)) }
+        .setPositiveButton("Turn on") { _, _ -> done(s.copy(on = true)) }
+        .setNegativeButton("Turn off") { _, _ -> done(s.copy(on = false)) }
         .show()
+    dialog.window?.setGravity(Gravity.BOTTOM)
 }

@@ -17,19 +17,21 @@ import android.widget.TextView
 import kotlin.math.abs
 
 object Theme {
-    val BG = Color.rgb(12, 12, 14)
-    val PANEL = Color.rgb(24, 24, 27)
-    val CARD = Color.rgb(39, 39, 43)
-    val DIM = Color.rgb(150, 150, 158)
-    val ACCENT = Color.rgb(56, 189, 248)
+    val BG = Color.rgb(242, 244, 247)
+    val PANEL = Color.rgb(242, 244, 247)
+    val CARD = Color.WHITE
+    val INK = Color.rgb(17, 21, 28)
+    val DIM = Color.rgb(74, 82, 98)
+    val LINE = Color.rgb(203, 209, 219)
+    val ACCENT = Color.rgb(31, 69, 224)
 
     fun rounded(color: Int, radius: Float, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
         setColor(color)
-        cornerRadius = radius
+        cornerRadius = minOf(radius, 4 * android.content.res.Resources.getSystem().displayMetrics.density)
         if (stroke > 0) setStroke(stroke, strokeColor)
     }
 
-    fun text(c: Context, s: String, size: Float = 13f, color: Int = Color.WHITE) = TextView(c).apply {
+    fun text(c: Context, s: String, size: Float = 13f, color: Int = INK) = TextView(c).apply {
         text = s
         textSize = size
         setTextColor(color)
@@ -45,7 +47,7 @@ object Theme {
 /** Simple line icons, drawn so no image files are needed. */
 @SuppressLint("ViewConstructor")
 class IconView(context: Context, private val kind: String) : View(context) {
-    var tint = Color.WHITE
+    var tint = Theme.INK
         set(v) { field = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -75,6 +77,24 @@ class IconView(context: Context, private val kind: String) : View(context) {
                 c.drawLine(12f, 1f, 12f, 5f, paint); c.drawLine(12f, 19f, 12f, 23f, paint)
                 c.drawLine(1f, 12f, 5f, 12f, paint); c.drawLine(19f, 12f, 23f, 12f, paint)
             }
+        }
+    }
+}
+
+/** The Twixter mark: frame lines that spread apart where motion slows down. */
+@SuppressLint("ViewConstructor")
+class FrameStrip(context: Context, private val color: Int = Theme.INK, private val slowAt: Float = 0.5f) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        paint.color = color
+        paint.strokeWidth = 2.5f * d
+        var x = paint.strokeWidth
+        while (x < width) {
+            c.drawLine(x, 0f, x, height.toFloat(), paint)
+            val away = abs(x / width - slowAt) * 2
+            x += (4f + 20f * maxOf(0f, 1 - away)) * d
         }
     }
 }
@@ -136,10 +156,10 @@ class TrimView(context: Context, private val changed: (moved: Float) -> Unit) : 
             val x = (b.width - cropW) / 2
             c.drawBitmap(b, Rect(x, 0, x + cropW, b.height), RectF(side + i * w, 0f, side + (i + 1) * w, height.toFloat()), paint)
         }
-        paint.color = Color.argb(170, 0, 0, 0)
+        paint.color = Color.argb(190, 242, 244, 247)
         c.drawRect(side, 0f, px(from), height.toFloat(), paint)
         c.drawRect(px(to), 0f, width - side, height.toFloat(), paint)
-        paint.color = Color.WHITE
+        paint.color = Theme.ACCENT
         c.drawRect(px(from), 0f, px(to), 3 * d, paint)
         c.drawRect(px(from), height - 3 * d, px(to), height.toFloat(), paint)
         c.drawRoundRect(px(from) - 14 * d, 0f, px(from), height.toFloat(), 5 * d, 5 * d, paint)
@@ -200,12 +220,12 @@ class TimelineView(context: Context, private val scrubbed: (Int) -> Unit) : View
             val b = frames[n * (frames.size - 1) / (slots - 1)]
             c.drawBitmap(b, null, RectF(n * w, bar, (n + 1) * w, height.toFloat()), paint)
         }
-        paint.color = Theme.CARD
+        paint.color = Theme.LINE
         c.drawRect(0f, 0f, width.toFloat(), bar, paint)
-        paint.color = Color.rgb(46, 160, 110)
+        paint.color = Theme.ACCENT
         val step = width.toFloat() / frames.size
         for (n in frames.indices) if (tracked(n)) c.drawRect(n * step, 0f, (n + 1) * step + 1, bar, paint)
-        paint.color = Color.WHITE
+        paint.color = Theme.INK
         val x = (index + 0.5f) * step
         c.drawRect(x - d, 0f, x + d, height.toFloat(), paint)
     }
