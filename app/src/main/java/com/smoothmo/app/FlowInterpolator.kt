@@ -7,7 +7,6 @@ import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import org.opencv.video.DISOpticalFlow
-import java.util.concurrent.Executors
 
 /** One video frame as separate Y, U, V planes. */
 class Frame(val y: Mat, val u: Mat, val v: Mat, var time: Double = 0.0) {
@@ -23,15 +22,11 @@ class FlowInterpolator(
     private val w: Int, private val h: Int, private val vectors: Int, private val interp: Int,
     private val sensitivity: Int, private val prep: Boolean,
 ) {
-    private fun engine() = DISOpticalFlow.create(
+    private val dis = DISOpticalFlow.create(
         if (vectors <= 1) DISOpticalFlow.PRESET_FAST else DISOpticalFlow.PRESET_MEDIUM
     ).apply {
         if (vectors == 3) { setFinestScale(1); setVariationalRefinementIterations(10) }
     }
-    // one for each direction, so the two can run at the same time
-    private val dis = engine()
-    private val disBack = engine()
-    private val helper = Executors.newSingleThreadExecutor()
     private val flowSide = when (vectors) { 1 -> 270.0; 2 -> 405.0; else -> 540.0 }
     private val scale = minOf(1.0, flowSide / minOf(w, h))
     private val small = Size((w * scale).toInt().toDouble(), (h * scale).toInt().toDouble())
@@ -72,22 +67,21 @@ class FlowInterpolator(
             clahe.apply(s0, s0)
             clahe.apply(s1, s1)
         }
-        val back = helper.submit { motion(disBack, s1, s0, f10, full10, half10) }
-        motion(dis, s0, s1, f01, full01, half01)
-        back.get()
-        confidence(full01, full10, q0)
-        confidence(full10, full01, q1)
-    }
-
-    private fun motion(engine: DISOpticalFlow, from: Mat, to: Mat, flow: Mat, full: Mat, half: Mat) {
-        engine.calc(from, to, flow)
+        dis.calc(s0, s1, f01)
+        dis.calc(s1, s0, f10)
         if (sensitivity < 100) {
             val max = sensitivity / 100.0 * minOf(small.width, small.height) / 4
-            Core.min(flow, Scalar(max, max), flow)
-            Core.max(flow, Scalar(-max, -max), flow)
+            for (f in listOf(f01, f10)) {
+                Core.min(f, Scalar(max, max), f)
+                Core.max(f, Scalar(-max, -max), f)
+            }
         }
-        upscale(flow, full, w, h)
-        upscale(flow, half, w / 2, h / 2)
+        upscale(f01, full01, w, h)
+        upscale(f10, full10, w, h)
+        upscale(f01, half01, w / 2, h / 2)
+        upscale(f10, half10, w / 2, h / 2)
+        confidence(full01, full10, q0)
+        confidence(full10, full01, q1)
     }
 
     /**
@@ -214,7 +208,6 @@ class FlowInterpolator(
     private val sample = Mat()
 
     fun release() {
-        helper.shutdown()
         listOf(s0, s1, f01, f10, full01, full10, half01, half10, gridY, gridC, map, sum, sample,
             mapA, mapB, motion, trip, w0, w1, q0, q1, c0, c1, c0Half, c1Half, top, bottom, part)
             .forEach { it.release() }

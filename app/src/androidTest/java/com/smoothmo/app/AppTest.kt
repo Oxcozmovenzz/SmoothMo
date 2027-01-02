@@ -230,6 +230,22 @@ class AppTest {
         }
     }
 
+    @Test fun blackThemeOpens() {
+        val prefs = context.getSharedPreferences("settings", 0)
+        prefs.edit().putBoolean("black", true).putInt("accent", 1).commit()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { s ->
+                shot("8_black_home")
+                s.onActivity { it.open(1); it.load(Uri.fromFile(video())) }
+                shot("9_black_remap")
+                s.onActivity { it.openCurveEditor() }
+                shot("9b_black_curve")
+            }
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
     private fun shot(name: String) {
         Thread.sleep(2500)
         instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$name.png").close()
