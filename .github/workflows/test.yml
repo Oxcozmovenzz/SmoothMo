@@ -25,6 +25,9 @@ jobs:
           arch: x86_64
           profile: pixel_5
           script: gradle connectedDebugAndroidTest -Pemulator --stacktrace; code=$?; adb pull /data/local/tmp/ shots; adb logcat -d > logcat.txt; exit $code
+      - name: Show timings
+        if: always()
+        run: grep BENCH logcat.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
