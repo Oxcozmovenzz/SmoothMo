@@ -241,7 +241,7 @@ class MainActivity : Activity() {
         controls.put(info, 0, weight = 1f)
         playButton = IconView(this, "play").apply { setOnClickListener { play() } }
         controls.put(playButton, px(34), px(34))
-        controls.put(pill("Change video") { pickVideo() }.apply { gravity = Gravity.END }, 0, weight = 1f)
+        controls.put(pill("Change video") { pickVideo() }, WRAP_CONTENT, margin = px(4))
         root.put(controls)
 
         trim = TrimView(this) { moved ->
